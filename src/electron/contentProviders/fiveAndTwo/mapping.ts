@@ -1,6 +1,7 @@
 import { uid } from "uid"
+import path from "path"
 import type { Chords, Line, Show, SlideData } from "../../../types/Show"
-import type { PlansDocument, WireAgendaRow, WireLine, WireEvent, WireSlideRef, WireSongVersion } from "./wire"
+import type { PlansDocument, WireAgendaAttachment, WireAgendaRow, WireEvent, WireLine, WireSlideRef, WireSongVersion } from "./wire"
 
 const ITEM_STYLE = "left:50px;top:120px;width:1820px;height:840px;"
 export const LAYOUT_ID = "fiveandtwo"
@@ -100,15 +101,52 @@ export function buildSongShow(song: WireSongVersion, category: string): Show {
     }
 }
 
-type ProviderProjectItem = { type: "show" | "section"; id: string; scheduleLength: number; name?: string }
+export type ProviderProjectItem = { type: "show" | "section" | "image" | "video" | "audio" | "pdf" | "ppt"; id: string; scheduleLength: number; name?: string; providerItemId?: string }
 type ProviderProject = { id: string; name: string; scheduledTo: number; created: number; folderId: string; folderName: string; items: ProviderProjectItem[] }
 
 const CATEGORY = "fiveandtwo"
+
+const PPT_MIME_TYPES = new Set(["application/vnd.ms-powerpoint", "application/vnd.openxmlformats-officedocument.presentationml.presentation", "application/vnd.openxmlformats-officedocument.presentationml.slideshow"])
+
+/** Maps a 5and2 agenda attachment to a FreeShow project item type, or null for unsupported documents. */
+export function attachmentProjectType(attachment: WireAgendaAttachment): "image" | "video" | "audio" | "pdf" | "ppt" | null {
+    if (attachment.kind === "image") return "image"
+    if (attachment.kind === "video") return "video"
+    if (attachment.kind === "audio") return "audio"
+    if (attachment.kind === "document") {
+        const mime = (attachment.mimeType || "").split(";")[0].trim().toLowerCase()
+        const ext = path.extname(attachment.filename || "").toLowerCase()
+        if (mime === "application/pdf" || ext === ".pdf") return "pdf"
+        if (PPT_MIME_TYPES.has(mime) || ext === ".ppt" || ext === ".pptx") return "ppt"
+    }
+    return null
+}
 
 function projectItem(row: WireAgendaRow): ProviderProjectItem {
     const scheduleLength = (row.durationMinutes || 0) * 60
     if (row.kind === "song") return { type: "show", id: SHOW_ID_PREFIX + row.song.songVersionId, scheduleLength }
     return { type: "section", id: row.id, name: row.title, scheduleLength }
+}
+
+function projectItemsForRow(row: WireAgendaRow, mediaPaths?: Map<string, string>): ProviderProjectItem[] {
+    const items: ProviderProjectItem[] = [projectItem(row)]
+    if (!row.attachments?.length || !mediaPaths) return items
+
+    for (const attachment of row.attachments) {
+        const type = attachmentProjectType(attachment)
+        if (!type) continue
+        const localFilePath = mediaPaths.get(attachment.assetId)
+        if (!localFilePath) continue
+        items.push({
+            type,
+            id: localFilePath,
+            name: attachment.title || attachment.filename || undefined,
+            scheduleLength: 0,
+            providerItemId: `${row.id}_${attachment.id}`
+        })
+    }
+
+    return items
 }
 
 /**
@@ -124,7 +162,7 @@ export function cursorTargetOf(event: WireEvent, agendaItemId: string | null): {
 }
 
 /** Pure mapping of a plans document to FreeShow shows and projects, one project per event. */
-export function plansToProjects(plans: PlansDocument, eventId?: string): { shows: (Show & { id: string })[]; projects: ProviderProject[] } {
+export function plansToProjects(plans: PlansDocument, eventId?: string, mediaPaths?: Map<string, string>): { shows: (Show & { id: string })[]; projects: ProviderProject[] } {
     const events = plans.events.filter((event) => !eventId || event.id === eventId)
     const usedSongs = new Set(events.flatMap((event) => event.agenda.flatMap((row) => (row.kind === "song" ? [row.song.songVersionId] : []))))
 
@@ -137,7 +175,7 @@ export function plansToProjects(plans: PlansDocument, eventId?: string): { shows
         created: Date.now(),
         folderId: "fiveandtwo",
         folderName: plans.organisation.name,
-        items: event.agenda.map(projectItem)
+        items: event.agenda.flatMap((row) => projectItemsForRow(row, mediaPaths))
     }))
 
     return { shows, projects }

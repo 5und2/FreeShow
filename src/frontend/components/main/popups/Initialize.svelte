@@ -32,6 +32,20 @@
         activePopup.set(null)
     }
 
+    function createAndConnectFiveAndTwo() {
+        requestMain(Main.GET_PATHS, undefined, (a) => {
+            if (a) createData(a)
+            sendMain(Main.PROVIDER_LOAD_SERVICES, { providerId: "fiveandtwo", cloudOnly: false })
+        })
+
+        sendMain(Main.REFRESH_SHOWS)
+
+        guideActive.set(true)
+        activePopup.set(null)
+    }
+
+    $: fiveAndTwoButtonLabel = $language.startsWith("de") ? "Mit 5and2 verbinden & starten" : "Connect to 5and2 & Get Started"
+
     function restore() {
         popupData.set({ back: "initialize" })
         activePopup.set("restore")
@@ -67,8 +81,13 @@
 
     <MaterialFolderPicker PICK_ID="DATA_SHOWS" label={translateText("settings.data_location", $dictionary)} value={$dataPath} on:change={updateDataPath} openButton={false} />
 
-    <MaterialButton variant="outlined" class="start" style="font-size: 1.8em;padding: 15px;margin-top: 20px;" on:click={create} white>
-        <Icon id="check" size={2.5} />
+    <MaterialButton variant="outlined" class="start" style="font-size: 1.5em;padding: 15px;margin-top: 20px;" on:click={createAndConnectFiveAndTwo} white>
+        <Icon id="login" size={2} />
+        {fiveAndTwoButtonLabel}
+    </MaterialButton>
+
+    <MaterialButton variant="outlined" class="start" style="font-size: 1.2em;padding: 12px;margin-top: 10px;opacity: 0.9;" on:click={create} white>
+        <Icon id="check" size={1.8} />
         <T id="setup.get_started" />
     </MaterialButton>
 

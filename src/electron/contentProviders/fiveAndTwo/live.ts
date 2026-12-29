@@ -5,9 +5,10 @@
 
 import { ToMain } from "../../../types/IPC/ToMain"
 import { sendToMain } from "../../IPC/main"
-import { fiveAndTwoAccess, fiveAndTwoConnectionEnded, fiveAndTwoFetch, FiveAndTwoHttpError } from "./connect"
-import { deliveredEvent, deliverLivePlan } from "./deliver"
+import { fiveAndTwoAccess, fiveAndTwoConnectionEnded, fiveAndTwoFetch, FiveAndTwoHttpError, type FiveAndTwoAuthData } from "./connect"
+import { deliveredEvent, deliverLivePlan, shouldDeliverLivePlan } from "./deliver"
 import { cursorTargetOf, PROJECT_ID_PREFIX, slideRefOf } from "./mapping"
+import { downloadFiveAndTwoAttachments } from "./media"
 import { parseLiveFrame, parseSse } from "./sse"
 
 /** The server sends at least a heartbeat every 25 seconds. */
@@ -93,7 +94,7 @@ async function stream(current: Following): Promise<Outcome> {
             const parsed = parseSse(buffer + decoder.decode(value, { stream: true }))
             buffer = parsed.rest
             for (const message of parsed.messages) {
-                if (handle(current, message.event, message.data) === "stop") return { kind: "stop" }
+                if ((await handle(current, access, message.event, message.data)) === "stop") return { kind: "stop" }
             }
         }
     } catch (err) {
@@ -107,12 +108,16 @@ async function stream(current: Following): Promise<Outcome> {
     }
 }
 
-function handle(current: Following, event: string, data: string): "stop" | void {
+async function handle(current: Following, access: FiveAndTwoAuthData, event: string, data: string): Promise<"stop" | void> {
     const frame = parseLiveFrame(event, data)
     if (!frame) return
 
     if (frame.event === "plan") {
-        if (frame.data.events[0]?.id === current.eventId) deliverLivePlan(frame.data)
+        if (frame.data.events[0]?.id === current.eventId && shouldDeliverLivePlan(frame.data)) {
+            const mediaPaths = await downloadFiveAndTwoAttachments(frame.data, access, current.eventId)
+            if (current.abort.signal.aborted) return "stop"
+            deliverLivePlan(frame.data, mediaPaths)
+        }
         return
     }
 

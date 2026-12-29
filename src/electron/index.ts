@@ -6,6 +6,7 @@ import { BrowserWindow, Menu, app, ipcMain, powerSaveBlocker, protocol, screen }
 import { AUDIO, BLACKMAGIC, CLOUD, EXPORT, MAIN, NDI, OMT, OUTPUT, STARTUP } from "../types/Channels"
 import { Main } from "../types/IPC/Main"
 import type { Dictionary } from "../types/Settings"
+import { findFiveAndTwoDeepLinkArg, flushPendingFiveAndTwoDeepLink, handleFiveAndTwoDeepLink, registerFiveAndTwoDeepLink } from "./contentProviders/fiveAndTwo/deeplink"
 import { cleanupProtectedCache, registerProtectedProtocol } from "./data/protected"
 import { config, setupStores } from "./data/store"
 import { receiveMain, sendMain } from "./IPC/main"
@@ -102,9 +103,33 @@ protocol.registerSchemesAsPrivileged([
     }
 ])
 
+// 5and2 deep-link single-instance lock & macOS open-url handler
+const hasSingleInstanceLock = app.requestSingleInstanceLock()
+if (!hasSingleInstanceLock) {
+    app.quit()
+} else {
+    app.on("second-instance", (_event, argv) => {
+        const url = findFiveAndTwoDeepLinkArg(argv)
+        if (url) void handleFiveAndTwoDeepLink(url)
+        else if (mainWindow && !mainWindow.isDestroyed()) {
+            if (mainWindow.isMinimized()) mainWindow.restore()
+            mainWindow.show()
+            mainWindow.focus()
+        }
+    })
+}
+app.on("open-url", (event, url) => {
+    event.preventDefault()
+    void handleFiveAndTwoDeepLink(url)
+})
+const startupDeepLink = findFiveAndTwoDeepLinkArg(process.argv)
+if (startupDeepLink) void handleFiveAndTwoDeepLink(startupDeepLink)
+
 // start when ready
 if (RECORD_STARTUP_TIME) console.time("Full startup")
 app.on("ready", async () => {
+    if (!hasSingleInstanceLock) return
+    registerFiveAndTwoDeepLink()
     // getGPUFeatureStatus() at app-ready is premature (GPU process still initializing, reports
     // disabled_software defaults) — only the delayed re-logs reflect the real state
     logGpuStatus("start")
@@ -241,6 +266,7 @@ function mainWindowLoaded() {
 
     mainWindow?.show()
     loadingWindow?.close()
+    void flushPendingFiveAndTwoDeepLink()
 
     if (RECORD_STARTUP_TIME) console.timeEnd("Full startup")
 }

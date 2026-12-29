@@ -369,6 +369,7 @@ export const dataFolderNames = {
     imports: "Imports",
     lessons: "Lessons",
     planningcenter: "Planning Center",
+    fiveandtwo: "5and2",
     recordings: "Recordings",
     audio: "Audio",
     userData: "Config",

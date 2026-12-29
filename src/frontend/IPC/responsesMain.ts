@@ -376,6 +376,11 @@ export const mainResponses: MainResponses = {
         }
     },
     [ToMain.FIVEANDTWO_CURSOR]: (data) => followFiveAndTwoCursor(data),
+    [ToMain.FIVEANDTWO_OPEN_PROJECT]: (data) => {
+        if (!data?.projectId || !get(projects)[data.projectId]) return
+        activeProject.set(data.projectId)
+        projectView.set(false)
+    },
     [ToMain.PROVIDER_PROJECTS]: async (data) => {
         if (!data.projects) return
 

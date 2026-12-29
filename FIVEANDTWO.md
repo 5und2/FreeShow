@@ -112,4 +112,33 @@ The **Follow the 5and2 run-of-show live** switch in the connection settings turn
 
 Set `FIVEANDTWO_URL` to point FreeShow at another 5and2 origin, for example `http://localhost:3000` for a local dev server.
 
+## Agenda media attachments
+
+Agenda rows may include an optional `attachments` array (`WireAgendaAttachment`: `id`, `assetId`, `title`, `filename`, `kind`, `mimeType`, `sizeBytes`, `url`).
+
+- `src/electron/contentProviders/fiveAndTwo/media.ts` downloads and caches attachments under `<dataRoot>/5and2/media/<assetId>_<safeName>` (using `getDataFolderPath("fiveandtwo", "media")`). Both `assetId` and filename segments are sanitized to prevent path traversal, and file extensions fall back to `mimeType` when `filename` is missing.
+- Relative URLs are resolved against `access.api_base_url` and strictly enforced to share the exact same origin (`http:` or `https:` only). Cross-origin URLs and HTTP redirects are rejected so the `Authorization: Bearer` token is never sent to a third-party host.
+- Existing files with matching `sizeBytes` (or size `> 0` when `sizeBytes` is `null`) skip the download. New downloads stream to `<target>.part` and atomically rename into place; failures clean up `.part`, log a warning, and skip only that attachment without failing the sync.
+- `mapping.ts` appends each downloaded attachment directly after its parent agenda row with `providerItemId: "${row.id}_${attachment.id}"` and `id` set to the local file path. Supported types are `image`, `video`, `audio`, PDF documents (`application/pdf` or `.pdf` → `pdf`), and PowerPoint documents (PowerPoint MIME types or `.ppt`/`.pptx` → `ppt`). Unsupported documents (for example `.docx`) are skipped.
+- Attachments are cached before delivering plans in both manual/startup sync (`request.ts`) and live `plan` frames (`live.ts`, only when `shouldDeliverLivePlan()` is true).
+
+## Deep-links (`freeshow-5and2://`) & first-run onboarding
+
+- `src/electron/contentProviders/fiveAndTwo/deeplink.ts` registers and handles the custom protocol `freeshow-5and2`:
+  - `freeshow-5and2://open?event=<uuid>` (strict UUID validation) focuses the main window, connects if needed, refreshes the event via `fiveAndTwoLoadServices({ eventId })`, and emits `ToMain.FIVEANDTWO_OPEN_PROJECT` to select `fiveandtwo_<uuid>`.
+  - `freeshow-5and2://connect` focuses the main window and starts `fiveAndTwoConnect()`.
+  - Any other scheme, host, path, credentials, port, or non-UUID event parameter is rejected.
+- `src/electron/index.ts` acquires Electron's single-instance lock, handles `second-instance`, macOS `open-url`, and cold-start `process.argv`, registers the protocol client on `ready`, and flushes any queued cold-start deep-link once `mainWindowLoaded()` runs.
+- `src/frontend/components/main/popups/Initialize.svelte` offers a prominent first-run **Mit 5and2 verbinden & starten** / **Connect to 5and2 & Get Started** button that initializes data folders and starts the 5and2 OAuth flow immediately.
+
+## 5and2 FreeShow build & release workflow
+
+Option A keeps the custom distribution isolated in separate files so upstream merges stay clean:
+
+- `config/building/electron-builder.fiveandtwo.yaml`: builds **5and2 FreeShow** (`appId: app.5and2.freeshow`, artifact `5and2-FreeShow-${version}-${os}-${arch}.${ext}`), registers `freeshow-5and2://`, publishes to GitHub `5und2/FreeShow`, enables macOS hardened runtime + notarization hook, builds Windows NSIS without mandatory Azure signing credentials, and builds Linux `AppImage` + `deb`.
+- `scripts/macos/notarize-fiveandtwo.js`: notarizes `app.5and2.freeshow` when `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, and `APPLE_TEAM_ID` are set, and skips cleanly with a log message otherwise.
+- `.github/workflows/release-fiveandtwo.yml`: triggered on tags `v*-5and2.*` and `workflow_dispatch`; builds and publishes macOS (`arm64` + `x64`), Windows, and Linux via `npm run release:5and2`.
+- `package.json`: adds `prerelease:5and2`, `release:5and2`, and `postrelease:5and2` without altering upstream scripts.
+- `src/electron/utils/updater.ts`: skips `autoUpdater.checkForUpdatesAndNotify()` cleanly in dev mode or when `app-update.yml` is absent.
+
 This fork is meant to become a pull request to `ChurchApps/FreeShow`. Open that pull request only when the maintainer asks for it.

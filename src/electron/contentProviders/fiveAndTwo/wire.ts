@@ -51,6 +51,17 @@ export type WireSongVersion = {
     changeToken: string
 }
 
+export type WireAgendaAttachment = {
+    id: string
+    assetId: string
+    title: string
+    filename: string | null
+    kind: "image" | "document" | "audio" | "video"
+    mimeType: string
+    sizeBytes: number | null
+    url: string
+}
+
 type WireRowBase = {
     id: string
     parentId: string | null
@@ -58,6 +69,7 @@ type WireRowBase = {
     startsAt: string
     endsAt: string
     durationMinutes: number | null
+    attachments?: WireAgendaAttachment[]
 }
 
 export type WireAgendaRow = (WireRowBase & { kind: "section" }) | (WireRowBase & { kind: "item" }) | (WireRowBase & { kind: "song"; song: { songVersionId: string; key: string | null } })
