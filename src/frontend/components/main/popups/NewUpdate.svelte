@@ -14,7 +14,7 @@
 
     function download() {
         const isBeta = latestVersion.includes("-beta")
-        sendMain(Main.URL, isBeta ? "https://github.com/ChurchApps/FreeShow/releases" : "https://freeshow.app/?download")
+        sendMain(Main.URL, isBeta ? "https://github.com/5und2/FreeShow/releases" : "https://github.com/5und2/FreeShow/releases/latest")
 
         activePopup.set(null)
         popupData.set({})

@@ -179,7 +179,7 @@ export async function downloadFiveAndTwoAttachments(plans: PlansDocument, access
         for (const row of event.agenda) {
             if (!row.attachments?.length) continue
             for (const attachment of row.attachments) {
-                if (!attachment?.assetId || seenAssets.has(attachment.assetId)) continue
+                if (typeof attachment?.assetId !== "string" || !attachment.assetId || seenAssets.has(attachment.assetId)) continue
                 seenAssets.add(attachment.assetId)
                 attachments.push(attachment)
             }
