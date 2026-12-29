@@ -39,7 +39,7 @@
 
         if (loadedPath !== targetPath || !loadedDoc) {
             loadingTask?.destroy()
-            loadingTask = getDocument(encodeFilePath(targetPath))
+            loadingTask = getDocument({ url: encodeFilePath(targetPath) })
             loadedDoc = await loadingTask.promise
             loadedPath = targetPath
         }
@@ -77,7 +77,7 @@
 
 {#key update}
     <OutputTransition {transition} inTransition={transition.in} outTransition={transition.out}>
-        <canvas bind:this={canvasElem} />
+        <canvas bind:this={canvasElem} data-source="{slide?.id}_{slide?.page}" />
     </OutputTransition>
 {/key}
 

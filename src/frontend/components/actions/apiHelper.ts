@@ -8,11 +8,11 @@ import { clearAudio } from "../../audio/audioFading"
 import { AudioPlayer } from "../../audio/audioPlayer"
 import { AudioPlaylist } from "../../audio/audioPlaylist"
 import { dbToGain } from "../../audio/dBUtils"
-import { activeDrawerTab, activeEdit, activePage, activeProject, activeRecording, activeShow, activeTimers, audioChannelsData, audioPlaylists, audioRouting, draw, drawSettings, drawTool, folders, groupNumbers, groups, media, openScripture, outLocked, outputs, overlays, pdfImports, playingAudio, playingMetronome, projects, refreshEditSlide, selected, shows, showsCache, sortedShowsList, special, styles, timers, variables } from "../../stores"
-import { newToast, triggerFunction } from "../../utils/common"
+import { activeDrawerTab, activeEdit, activePage, activeProject, activeShow, activeTimers, audioChannelsData, audioPlaylists, audioRouting, draw, drawSettings, drawTool, folders, groupNumbers, groups, media, openScripture, outLocked, outputs, overlays, pdfImports, playingAudio, playingMetronome, projects, refreshEditSlide, selected, shows, showsCache, sortedShowsList, special, sttTempDisabled, styles, timers, variables } from "../../stores"
+import { newToast } from "../../utils/common"
 import { send } from "../../utils/request"
 import { parseEngScriptureRefToNumbers, resolveScriptureReference } from "../drawer/bible/scripture"
-import { startOutputRecording, stopMediaRecorder } from "../drawer/live/recorder"
+import { isOutputRecording, startOutputRecording, stopMediaRecorder, stopOutputRecording } from "../drawer/live/recorder"
 import { getDynamicValue } from "../edit/scripts/itemHelpers"
 import { keysToID, removeDeleted, sortByName } from "../helpers/array"
 import { ondrop } from "../helpers/drop"
@@ -30,7 +30,8 @@ import { VideoPlayer } from "../media/video/videoPlayer"
 import { clearBackground, clearSlide } from "../output/clear"
 import { getPlainEditorText } from "../show/getTextEditor"
 import { getSlideGroups } from "../show/tools/groups"
-import type { API_add_to_project, API_create_project, API_disable_slide, API_draw_zoom, API_edit_timer, API_group, API_id_index, API_id_value, API_layout, API_media, API_output_lock, API_rearrange, API_scripture, API_seek, API_slide_index, API_toggle_id, API_toggle_specific, API_variable, API_volume } from "./api"
+import type { API_add_to_project, API_create_project, API_create_show, API_disable_slide, API_draw_zoom, API_edit_timer, API_group, API_id_index, API_id_value, API_layout, API_media, API_output_lock, API_rearrange, API_scripture, API_seek, API_slide_index, API_toggle_id, API_toggle_specific, API_variable, API_volume } from "./api"
+import { convertText } from "../../converters/txt"
 
 export function selectShowById(id: string) {
     if (typeof id !== "string" || !id) return
@@ -173,16 +174,16 @@ export async function startProjectItemByName(name: string) {
         const shouldLoop = videoType === "background" ? item.loop || true : false
         const shouldBeMuted = videoType === "background" ? item.muted || true : false
 
-        let out = { path: item.id, muted: shouldBeMuted, loop: shouldLoop, startAt: 0, type: item.type, ...mediaStyle }
+        const isStandalone = videoType === "foreground" || (videoType !== "background" && (item.type === "image" || !shouldLoop))
+        if (isStandalone) clearSlide(true)
 
-        // clear slide
-        if (videoType === "foreground" || (videoType !== "background" && (item.type === "image" || !shouldLoop))) clearSlide()
+        let out = { path: item.id, muted: shouldBeMuted, loop: shouldLoop, startAt: 0, type: item.type, ...mediaStyle, isStandalone }
 
         setOutput("background", out)
     } else if (item.type === "pdf") {
         // get PDF data
         GlobalWorkerOptions.workerSrc = "./assets/pdf.worker.min.mjs"
-        const loadingTask = getDocument(encodeFilePath(item.id))
+        const loadingTask = getDocument({ url: encodeFilePath(item.id) })
         const pdfDoc = await loadingTask.promise
         const pages = pdfDoc.numPages
 
@@ -241,6 +242,10 @@ export function selectSlideByName(name: string) {
 // WIP duplicate of Slides.svelte:57 (slideClick)
 function outputSlide(showRef, data: API_slide_index) {
     if (get(outLocked)) return
+
+    // don't output if already outputted
+    const outSlide = getFirstActiveOutput()?.out?.slide
+    if (outSlide?.id === data.showId && outSlide?.layout === data.layoutId && outSlide?.index === data.index) return
 
     const showId = data.showId || get(activeShow)?.id || ""
     updateOut(showId, data.index, showRef)
@@ -369,15 +374,20 @@ export function toggleOutputRecording(data: API_toggle_id = {}) {
     if ((data.value as any) === "false") data.value = false
     if ((data.value as any) === "true") data.value = true
 
+    if (data.value === false && !data.id) {
+        if (isOutputRecording()) stopMediaRecorder()
+        return
+    }
+
     const outputId = data.id || getFirstActiveOutput()?.id || getFirstOutput()?.id || "default"
-    const isRecording = !!get(activeRecording)
+    const isRecording = isOutputRecording(outputId)
 
     if (data.value === true) {
         if (!isRecording) startOutputRecording(outputId)
     } else if (data.value === false) {
-        if (isRecording) stopMediaRecorder()
+        if (isRecording) stopOutputRecording(outputId)
     } else {
-        if (isRecording) stopMediaRecorder()
+        if (isRecording) stopOutputRecording(outputId)
         else startOutputRecording(outputId)
     }
 }
@@ -444,15 +454,22 @@ export function changeVariable(data: API_variable) {
     if (key === "expression") {
         const stringValue = (data.value || "").toString()
         const replacedValues = stringValue.includes("{") ? getDynamicValue(stringValue) : stringValue
-        // eslint-disable-next-line
-        const calculated = new Function(`return ${replacedValues}`)()
+        let calculated: unknown
+        try {
+            // eslint-disable-next-line
+            calculated = new Function(`return ${replacedValues}`)()
+        } catch (error) {
+            console.error("Invalid variable expression:", replacedValues, error)
+            newToast("Invalid variable expression: " + replacedValues)
+            return
+        }
         value = Number(calculated)
         key = "number"
     } else if (data.variableAction || variable.type === "number") {
-        value = Number(variable.number || variable.default || 0)
-        if (data.variableAction === "increment" || key === "increment") value += Number(data.value || variable.step || 1)
-        else if (data.variableAction === "decrement" || key === "decrement") value -= Number(data.value || variable.step || 1)
-        else if (!data.variableAction) value = Number(data.value || variable.default || 0)
+        value = Number(variable.number ?? variable.default ?? 0)
+        if (data.variableAction === "increment" || key === "increment") value += Number(data.value ?? variable.step ?? 1)
+        else if (data.variableAction === "decrement" || key === "decrement") value -= Number(data.value ?? variable.step ?? 1)
+        else if (!data.variableAction) value = Number(data.value ?? variable.default ?? 0)
         key = "number"
     } else if (variable.type === "text_set") {
         if (key === "text_set") {
@@ -481,6 +498,12 @@ export function changeVariable(data: API_variable) {
         value = !variable.enabled
     }
     if (value === undefined) return
+
+    if (key === "number" && !isNaN(value)) {
+        const min = Number(variable.minValue ?? 0)
+        const max = Number(variable.maxValue ?? 1000)
+        value = Math.min(Math.max(value, min), max)
+    }
 
     updateVariable(value, id, key!)
 }
@@ -952,8 +975,9 @@ export function toggleSttListening(data: API_toggle_specific = {}) {
     if ((data.value as any) === "false") state = false
     else if ((data.value as any) === "true") state = true
 
-    const stateStr = state === true ? "on" : state === false ? "off" : "toggle"
-    triggerFunction(`toggle_stt_listening:${stateStr}`)
+    if (state === true) sttTempDisabled.set(false)
+    else if (state === false) sttTempDisabled.set(true)
+    else sttTempDisabled.set(!get(sttTempDisabled))
 }
 
 export function toggleLogSongUsage(data: API_toggle_specific) {
@@ -1097,7 +1121,7 @@ export async function getPDFThumbnails({ path, data }: API_media) {
     const totalPercent = 100
 
     GlobalWorkerOptions.workerSrc = "./assets/pdf.worker.min.mjs"
-    const loadingTask = getDocument(encodeFilePath(path))
+    const loadingTask = getDocument({ url: encodeFilePath(path) })
     const pdfDoc = await loadingTask.promise
     const pageCount = pdfDoc.numPages
 
@@ -1196,7 +1220,7 @@ export function addToProject(data: API_add_to_project) {
     activeProject.set(data.projectId)
 
     projects.update((a) => {
-        if (!a[data.projectId]?.shows || a[data.projectId].shows.find((item) => item.id === data.id)) return a
+        if (!a[data.projectId]?.shows) return a
         a[data.projectId].shows.push({ ...(data.data || {}), id: data.id })
         a[data.projectId].modified = Date.now()
         return a
@@ -1207,12 +1231,29 @@ export function addToProject(data: API_add_to_project) {
 
 // CREATE
 
+export function createShow(data: API_create_show) {
+    const overwrite = data.overwrite || false
+    delete data.overwrite
+
+    // get id of show with the exact same name, if it exists
+    let id = ""
+    if (overwrite && data.name) {
+        id = Object.entries(get(shows)).find(([, show]) => show.name === data.name)?.[0] || ""
+    }
+
+    convertText({ noFormatting: true, open: false, id, ...data })
+}
+
 export function createProject(data: API_create_project) {
     const parentFolder = get(folders)[get(projects)[get(activeProject) || ""]?.parent] ? get(projects)[get(activeProject) || ""]?.parent || "/" : "/"
     history({ id: "UPDATE", save: false, newData: { replace: { parent: parentFolder, name: data.name } }, oldData: { id: data.id }, location: { page: "show", id: "project" } })
 }
 
 // DELETE
+
+export function deleteShow(id: string) {
+    history({ id: "SHOWS", save: false, oldData: { data: [{ id }] }, location: { page: "drawer" } })
+}
 
 export function deleteProject(id: string) {
     history({ id: "UPDATE", save: false, newData: { id }, location: { page: "show", id: "project" } })

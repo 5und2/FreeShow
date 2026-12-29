@@ -1,6 +1,6 @@
 <script lang="ts">
     import { uid } from "uid"
-    import type { AspectRatio, Resolution, Styles } from "../../../../types/Settings"
+    import type { AspectRatio, Resolution } from "../../../../types/Settings"
     import { activeDrawerTab, activeEdit, activePage, activeStyle, drawerTabsData, outputs, styles, templates } from "../../../stores"
     import { translateText } from "../../../utils/language"
     import { transitionTypes } from "../../../utils/transitions"
@@ -8,7 +8,7 @@
     import { mediaFitOptions } from "../../edit/values/boxes"
     import { clone } from "../../helpers/array"
     import { history } from "../../helpers/history"
-    import { defaultLayers } from "../../helpers/output"
+    import { GET_DEFAULT_STYLE, defaultLayers } from "../../helpers/output"
     import { metadataDisplayValues } from "../../helpers/show"
     import InputRow from "../../input/InputRow.svelte"
     import Title from "../../input/Title.svelte"
@@ -17,7 +17,6 @@
     import MaterialFilePicker from "../../inputs/MaterialFilePicker.svelte"
     import MaterialNumberInput from "../../inputs/MaterialNumberInput.svelte"
     import MaterialPopupButton from "../../inputs/MaterialPopupButton.svelte"
-    import MaterialToggleButtons from "../../inputs/MaterialToggleButtons.svelte"
     import MaterialToggleSwitch from "../../inputs/MaterialToggleSwitch.svelte"
 
     function updateStyle(e: any, key: string, currentId = "") {
@@ -57,15 +56,11 @@
         })
     }
 
-    const defaultStyle: Styles = {
-        name: translateText("example.default")
-    }
-
     // set id after deletion
     $: if (Object.keys($styles)?.length && !$styles[styleId]) styleId = $styles.default ? "default" : Object.keys($styles)[0]
 
     $: styleId = $activeStyle || Object.keys($styles)[0] || ""
-    $: currentStyle = $styles[styleId] || clone(defaultStyle)
+    $: currentStyle = $styles[styleId] || GET_DEFAULT_STYLE()
 
     $: styleTemplate = $templates[currentStyle.template || ""] || {}
     $: styleTemplateScripture = $templates[currentStyle.templateScripture || ""] || {}
@@ -108,12 +103,22 @@
     $: mediaFitLabel = mediaFitOptions.find((a) => a.value === mediaFit)?.label || ""
     $: aspectRatioLabel = aspectRatio.outputResolutionAsRatio ? "settings.output_resolution_ratio" : `${aspectRatio.width}:${aspectRatio.height}`
 
-    const layerOptions = [
-        { label: "preview.background", icon: "image", value: "background" },
-        // { label: "preview.foreground", icon: "image", value: "foreground" }, ?
-        { label: "preview.slide", icon: "slide", value: "slide" },
-        { label: "preview.overlays", icon: "overlays", value: "overlays" }
-    ]
+    function getActiveLayersLabel(layers: string[]) {
+        const hidden: string[] = []
+        if (!layers.includes("background")) hidden.push(translateText("preview.background"))
+        if (layers.includes("!standalone")) hidden.push(translateText("preview.standalone"))
+        if (!layers.includes("slide")) hidden.push(translateText("preview.slide"))
+        // else if (layers.includes("!metadata")) hidden.push(translateText("tools.metadata"))
+        if (!layers.includes("overlays")) hidden.push(translateText("preview.overlays"))
+        if (layers.includes("!effects")) hidden.push(translateText("tabs.effects"))
+
+        if (!hidden.length) return "category.all"
+        if (!layers.includes("background") && layers.includes("!standalone") && !layers.includes("slide") && !layers.includes("overlays") && layers.includes("!effects")) return "main.none"
+        return hidden.join(", ")
+    }
+
+    $: activeLayersLabel = getActiveLayersLabel(activeLayers)
+    $: activeLayersDisabled = activeLayersLabel !== "category.all" && activeLayersLabel !== "main.none"
 
     // TEMPLATE OVERRIDE
 
@@ -167,8 +172,7 @@
 <MaterialPopupButton label="edit.media_fit" value={mediaFit} defaultValue="contain" name={mediaFitLabel} popupId="media_fit" icon="media_fit" data={{ updateCustom, styleId }} on:change={(e) => updateStyle(e.detail, "fit")} />
 <MaterialPopupButton label="settings.aspect_ratio" value={aspectRatio} defaultValue={defaultAspectRatio} name={aspectRatioLabel} popupId="aspect_ratio" icon="aspect_ratio" on:change={(e) => updateStyle(e.detail, "aspectRatio")} />
 
-<MaterialToggleButtons label="settings.active_layers" value={activeLayers} options={layerOptions} on:change={(e) => updateStyle(e.detail, "layers")} />
-<!-- WIP toggle meta -->
+<MaterialPopupButton label="settings.active_layers" value={activeLayers} defaultValue={defaultLayers} name={activeLayersLabel} nameIcon={activeLayersDisabled ? "disable" : ""} popupId="active_layers" icon="overlays" on:change={(e) => updateStyle(e.detail, "layers")} />
 
 {#if (currentStyle.volume ?? 100) !== 100}
     <!-- Background -->
@@ -200,6 +204,7 @@
     </InputRow>
 {/if}
 
+<!-- || activeLayers.includes("!metadata") -->
 <MaterialPopupButton id={styleId} label="meta.display_metadata" disabled={!activeLayers.includes("slide")} value={metadataDisplay} defaultValue="default" name={metadataDisplayLabel} popupId="metadata_display" icon="info" data={{ type: "style" }} on:change={(e) => updateStyle({ ...metadata, display: e.detail }, "metadata")} />
 
 <!-- Overlays -->

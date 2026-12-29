@@ -1,12 +1,16 @@
 import { get } from "svelte/store"
 import { uid } from "uid"
 import { OUTPUT } from "../../../../types/Channels"
+import { Main } from "../../../../types/IPC/Main"
+import { ToMain } from "../../../../types/IPC/ToMain"
 import type { Condition, ConditionValue, Item, ItemType, Slide } from "../../../../types/Show"
 import type { StageItem } from "../../../../types/Stage"
 import { AudioMicrophone } from "../../../audio/audioMicrophone"
-import { activeEdit, activeShow, activeStage, activeTimers, allOutputs, audioChannelsData, outputs, outputSlideCache, overlays, refreshEditSlide, showsCache, stageShows, templates, timers, variables } from "../../../stores"
+import { destroyMain, receiveToMain, sendMain } from "../../../IPC/main"
+import { activeEdit, activePopup, activeShow, activeStage, activeTimers, allOutputs, audioChannelsData, os, outputs, outputSlideCache, overlays, popupData, refreshEditSlide, showsCache, stageShows, templates, timers, variables } from "../../../stores"
 import { isOutputWindow } from "../../../utils/common"
 import { send } from "../../../utils/request"
+import { mediaExtensions } from "../../../values/extensions"
 import { addSlideAction } from "../../actions/actions"
 import { createNewTimer, getCurrentTimerValue } from "../../drawer/timers/timers"
 import { clone, keysToID, sortByName } from "../../helpers/array"
@@ -82,17 +86,21 @@ export function addItem(type: ItemType, id: string | null = null, options: any =
             styleString += `${key}: ${value};`
         })
         newData.style = styleString
-    } else if (type === "media") newData.src = options.src || ""
-    else if (type === "camera") {
-        newData.device = options.device || {
-            id: options.id || "",
-            type: options.type || "camera",
-            name: options.name || "",
-            group: options.group || options.cameraGroup || ""
+    } else if (type === "media") {
+        // Media input type
+        if (options.mediaType === "input" || options.device) {
+            newData.mediaType = "input"
+            newData.device = options.device || {
+                id: options.id || "",
+                type: options.type || "camera",
+                name: options.name || "",
+                group: options.group || options.cameraGroup || ""
+            }
+        } else {
+            newData.src = options.src || ""
         }
     } else if (type === "variable") newData.variable = { id: "" }
-    else if (type === "slide_tracker") newData.auto = true
-    else if (type === "web") newData.web = { url: "" }
+    else if (type === "web") newData.web = { src: options.src || "" }
     else if (type === "qr_code") newData.qr_code = { text: "" }
     else if (type === "captions") newData.captions = { roomId: "freeshow" + uid(6) }
     else if (type === "chart") newData.chart = { type: "bar", data: "" }
@@ -201,7 +209,53 @@ export function getEditItems(onlyActive = false) {
     return editItems || []
 }
 
+// rearrange (drag and drop)
+
+export function moveInvertedItems(reorderedInvertedItems: Item[], activeIndices: number[]) {
+    if (!reorderedInvertedItems?.length) return
+    const newItems = clone(reorderedInvertedItems).reverse()
+
+    if (!get(activeEdit).id) {
+        const ref = getLayoutRef()
+        const slideId = ref[get(activeEdit).slide!]?.id
+        history({ id: "UPDATE", newData: { data: newItems, key: "slides", dataIsArray: true, keys: [slideId], subkey: "items" }, oldData: { id: get(activeShow)?.id }, location: { page: "edit", id: "show_key", override: "rearrange_items" } })
+    } else {
+        history({ id: "UPDATE", newData: { data: newItems, key: "items" }, oldData: { id: get(activeEdit).id }, location: { page: "edit", id: get(activeEdit).type, override: "rearrange_items" } })
+    }
+
+    activeEdit.update((a) => {
+        a.items = activeIndices
+            .map((idx) => {
+                const item = reorderedInvertedItems[idx]
+                return newItems.indexOf(item)
+            })
+            .filter((i) => i >= 0)
+        return a
+    })
+
+    refreshEditSlide.set(true)
+}
+
+export function moveStageInvertedItems(reorderedInvertedItems: any[]) {
+    if (!reorderedInvertedItems?.length) return
+    const newItems = clone(reorderedInvertedItems).reverse()
+
+    stageShows.update((a) => {
+        a[get(activeStage).id!].itemOrder = newItems.map((item) => item.id)
+        a[get(activeStage).id!].modified = Date.now()
+        return a
+    })
+
+    activeStage.update((a) => {
+        a.items = a.items || []
+        return a
+    })
+
+    refreshEditSlide.set(true)
+}
+
 // rearrange
+
 export function rearrangeItems(type: string, startIndex: number = get(activeEdit).items[0]) {
     let items = getEditItems()
     if (!items?.length) return
@@ -366,7 +420,7 @@ function getTempItems(item: Item, allItems: Item[]) {
 
 const conditionResultCache = new Map<string, { result: boolean; timestamp: number }>()
 
-export function isConditionMet(condition: Condition | undefined, itemsText: string, type: "default" | "stage", _updater: any = null) {
+export function isConditionMet(condition: Condition | undefined, itemsText: string, type: "default" | "stage", _updater: any = null, noCache = false) {
     if (!condition) return true
 
     if (!Array.isArray(condition)) {
@@ -375,9 +429,11 @@ export function isConditionMet(condition: Condition | undefined, itemsText: stri
     if (!condition.length) return true
 
     const cacheKey = `${type}_${itemsText}_${_updater || 0}_${JSON.stringify(condition)}`
-    const cached = conditionResultCache.get(cacheKey)
-    if (cached && Date.now() - cached.timestamp < 200) {
-        return cached.result
+    if (!noCache) {
+        const cached = conditionResultCache.get(cacheKey)
+        if (cached && Date.now() - cached.timestamp < 200) {
+            return cached.result
+        }
     }
 
     // remove unused scripture dynamic values ({scripture_X} / {scriptureNUM_X})
@@ -395,8 +451,10 @@ export function isConditionMet(condition: Condition | undefined, itemsText: stri
         })
     })
 
-    if (conditionResultCache.size > 200) conditionResultCache.clear()
-    conditionResultCache.set(cacheKey, { result: conditionMet, timestamp: Date.now() })
+    if (!noCache) {
+        if (conditionResultCache.size > 200) conditionResultCache.clear()
+        conditionResultCache.set(cacheKey, { result: conditionMet, timestamp: Date.now() })
+    }
 
     return conditionMet
 }
@@ -433,7 +491,7 @@ export function checkConditionValue(cVal: ConditionValue, itemsText: string, typ
         } else {
             value = "-60"
         }
-    }
+    } else if (element === "computerName") value = get(os)?.name || ""
 
     if (operator === "is") {
         return value === dataValue
@@ -507,4 +565,120 @@ export function getDynamicValue(id: string, type: "default" | "stage" = "default
 
     const value = replaceDynamicValues(id.includes("{") ? id : dynamicValueText(id), { ...ref })
     return value
+}
+
+// Copy to all slides
+
+function getSlideItemContext(itemIndex: number) {
+    const showId = get(activeShow)?.id
+    const slideIndex = get(activeEdit).slide
+    if (isNaN(itemIndex) || !showId || slideIndex === undefined || slideIndex === null) return null
+
+    const show = get(showsCache)[showId]
+    const ref = getLayoutRef(showId)
+    const currentSlideId = ref[slideIndex]?.id
+    const currentItem = currentSlideId ? show?.slides?.[currentSlideId]?.items?.[itemIndex] : null
+    if (!currentItem) return null
+
+    const uniqueOther = (list: typeof ref) => [...new Set(list.map((r) => r.id).filter((id) => id && id !== currentSlideId))]
+
+    return {
+        showId,
+        show,
+        currentSlideId,
+        currentItem,
+        otherSlideIds: uniqueOther(ref),
+        followingSlideIds: uniqueOther(ref.slice(slideIndex + 1))
+    }
+}
+
+export function getLinkedItemStatus(itemIndex: number) {
+    const ctx = getSlideItemContext(itemIndex)
+    if (!ctx) return { hasOtherSlides: false, hasFollowingSlides: false, hasLinkedOther: false, hasLinkedFollowing: false }
+
+    const { show, currentItem, otherSlideIds, followingSlideIds } = ctx
+    const hasLinked = (ids: string[]) => !!currentItem.linkId && ids.some((id) => show.slides[id]?.items?.some((item) => item.linkId === currentItem.linkId))
+
+    return {
+        hasOtherSlides: otherSlideIds.length > 0,
+        hasFollowingSlides: followingSlideIds.length > 0,
+        hasLinkedOther: hasLinked(otherSlideIds),
+        hasLinkedFollowing: hasLinked(followingSlideIds)
+    }
+}
+
+export function copyItemToSlides(itemIndex: number, scope: "all" | "following") {
+    const ctx = getSlideItemContext(itemIndex)
+    if (!ctx) return
+
+    const { showId, show, currentSlideId, currentItem, otherSlideIds, followingSlideIds } = ctx
+    const targetSlideIds = scope === "all" ? otherSlideIds : followingSlideIds
+    if (!targetSlideIds.length) return
+
+    const linkId = currentItem.linkId || uid(8)
+    const slides = clone(show.slides)
+    slides[currentSlideId].items[itemIndex] = { ...clone(currentItem), linkId }
+
+    for (const slideId of targetSlideIds) {
+        const slide = slides[slideId]
+        if (!slide) continue
+        if (!Array.isArray(slide.items)) slide.items = []
+
+        const copy = { ...clone(currentItem), linkId }
+        const existingIndex = slide.items.findIndex((item) => item.linkId === linkId)
+        if (existingIndex >= 0) slide.items[existingIndex] = copy
+        else slide.items.push(copy)
+    }
+
+    history({ id: "UPDATE", newData: { data: slides, key: "slides" }, oldData: { id: showId }, location: { page: "edit", id: "show_key", override: "copy_item_to_slides" } })
+}
+
+export function deleteLinkedItemFromSlides(itemIndex: number, scope: "other" | "following") {
+    const ctx = getSlideItemContext(itemIndex)
+    if (!ctx?.currentItem.linkId) return
+
+    const { showId, show, currentItem, otherSlideIds, followingSlideIds } = ctx
+    const targetSlideIds = scope === "other" ? otherSlideIds : followingSlideIds
+    if (!targetSlideIds.length) return
+
+    const linkId = currentItem.linkId
+    const slides = clone(show.slides)
+
+    for (const slideId of targetSlideIds) {
+        const slide = slides[slideId]
+        if (!slide?.items?.length) continue
+        slide.items = slide.items.filter((item) => item.linkId !== linkId)
+    }
+
+    history({ id: "UPDATE", newData: { data: slides, key: "slides" }, oldData: { id: showId }, location: { page: "edit", id: "show_key", override: "delete_linked_item" } })
+}
+
+let activeMediaPickerListener = ""
+export function handleEmptyMediaClick(e: MouseEvent, item: Item | StageItem | null | undefined, onUpdate: (key: "src" | "device", value: any) => void) {
+    const isInput = item?.type === "camera" || (item?.type === "media" && item.mediaType === "input")
+    if (!item || (isInput ? item.device : item.type !== "media" || item.src)) return
+
+    window.addEventListener(
+        "mouseup",
+        (up) => {
+            if (Math.hypot(up.clientX - e.clientX, up.clientY - e.clientY) >= 4) return
+
+            if (isInput) {
+                popupData.set({ active: "", id: "device", trigger: (v) => v && onUpdate("device", v) })
+                activePopup.set("choose_media_input")
+                return
+            }
+
+            if (activeMediaPickerListener) destroyMain(activeMediaPickerListener)
+            const id = uid()
+            activeMediaPickerListener = receiveToMain(ToMain.OPEN_FILE2, (data) => {
+                if (data.id !== id || data.channel !== "MEDIA") return
+                destroyMain(activeMediaPickerListener)
+                activeMediaPickerListener = ""
+                if (data.files?.[0]) onUpdate("src", data.files[0])
+            })
+            sendMain(Main.OPEN_FILE, { channel: "MEDIA", id, filter: { name: "Media files", extensions: mediaExtensions }, multiple: false })
+        },
+        { once: true }
+    )
 }

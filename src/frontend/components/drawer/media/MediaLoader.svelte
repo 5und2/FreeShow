@@ -12,6 +12,7 @@
     import Capture from "../live/Capture.svelte"
     import NdiStream from "../live/NDIStream.svelte"
     import OmtStream from "../live/OMTStream.svelte"
+    import VdoNinjaStream from "../live/VDONinjaStream.svelte"
 
     export let name = ""
     export let path: string
@@ -136,7 +137,7 @@
         }, 20)
     }
 
-    $: mediaStyleString = `pointer-events: none;position: absolute;width: 100%;height: 100%;filter: ${mediaStyle.filter || ""};object-fit: ${mediaStyle.fit === "blur" ? "contain" : mediaStyle.fit || "contain"};transform: scale(${mediaStyle.flipped ? "-1" : "1"}, ${mediaStyle.flippedY ? "-1" : "1"});mix-blend-mode: ${mediaStyle.blend || "normal"};`
+    $: mediaStyleString = `pointer-events: none;position: absolute;width: 100%;height: 100%;filter: ${mediaStyle.filter || ""};object-fit: ${mediaStyle.fit === "blur" ? "contain" : mediaStyle.fit || "contain"};object-position: ${mediaStyle.fit === "cover" ? mediaStyle.fitOptions?.fitPosition || "center" : "center"};transform: scale(${mediaStyle.flipped ? "-1" : "1"}, ${mediaStyle.flippedY ? "-1" : "1"});mix-blend-mode: ${mediaStyle.blend || "normal"};`
     $: mediaStyleBlurString = `filter: ${mediaStyle.filter || ""} blur(4px) opacity(0.3);object-fit: cover;pointer-events: none;position: absolute;width: 100%;height: 100%;transform: scale(${mediaStyle.flipped ? "-1" : "1"}, ${mediaStyle.flippedY ? "-1" : "1"});`
 
     let readyToLoad = false
@@ -166,6 +167,8 @@
             <NdiStream screen={{ id: path, name }} background />
         {:else if type === "omt"}
             <OmtStream screen={{ id: path, name }} background />
+        {:else if type === "vdo"}
+            <VdoNinjaStream screen={{ id: path, name }} background />
         {:else if readyToLoad}
             {#if ghost && !thumbnailPath}
                 <!-- show nothing if ghost without thumbnail -->

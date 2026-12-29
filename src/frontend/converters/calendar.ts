@@ -24,7 +24,7 @@ interface VEvent {
     "DTEND;TZID=Europe/Oslo"?: string
     DTEND?: string
     RRULE?: string // FREQ=WEEKLY;WKST=MO;UNTIL={DATE};INTERVAL={NUMBER};BYDAY={WEEKDAY}
-    EXDATE?: string
+    EXDATE?: string | string[]
     DTSTAMP?: string
     DTSTART?: string
     "DTSTART;VALUE=DATE"?: string
@@ -181,16 +181,15 @@ export function convertCalendar(data: any) {
             }
 
             const exdateKey: string = Object.keys(event).find((a) => a.startsWith("EXDATE") || a.includes("EXDATE")) || ""
-            const exdateVal: string = (event as any)[exdateKey] || ""
-            const exdates = exdateVal
-                ? exdateVal
-                      .split(",")
-                      .map((d) => {
-                          const clean = d.trim()
-                          return clean.length >= 8 ? `${clean.slice(0, 4)}-${clean.slice(4, 6)}-${clean.slice(6, 8)}` : ""
-                      })
-                      .filter(Boolean)
-                : []
+            const exdateVal: string | string[] | undefined = (event as any)[exdateKey]
+            const exdateValues = Array.isArray(exdateVal) ? exdateVal : exdateVal ? [exdateVal] : []
+            const exdates = exdateValues
+                .flatMap((value) => value.split(","))
+                .map((d) => {
+                    const clean = d.trim()
+                    return clean.length >= 8 ? `${clean.slice(0, 4)}-${clean.slice(4, 6)}-${clean.slice(6, 8)}` : ""
+                })
+                .filter(Boolean)
 
             const eventId = event.UID || uid()
             const group = eventId
@@ -203,7 +202,8 @@ export function convertCalendar(data: any) {
                 to: endDate,
                 time: hasTime,
                 repeat: false,
-                notes: event.DESCRIPTION?.trim() || "",
+                notes: "",
+                notesInternal: event.DESCRIPTION?.trim() || "",
                 location: event.LOCATION || "",
                 id: eventId,
                 group,
@@ -278,7 +278,7 @@ export function convertCalendar(data: any) {
                             ending: repeatData.UNTIL ? "date" : "after",
                             count: Number(repeatData.INTERVAL || 1),
                             endingDate: date || "",
-                            afterRepeats: Number(repeatData.COUNT || 10)
+                            afterRepeats: Number(repeatData.COUNT || 52)
                         }
 
                         newEvents.push(ev)
@@ -295,6 +295,12 @@ export function convertCalendar(data: any) {
                             if (typeof weekday !== "number") return
 
                             const shiftedStart = shiftDateToWeekdayOnOrAfter(start, weekday)
+                            // If UNTIL is set and the initial shifted weekday starts after UNTIL date, skip it
+                            if (date) {
+                                const untilDate = new Date(date + "T23:59:59")
+                                if (shiftedStart > untilDate) return
+                            }
+
                             const shiftedEnd = new Date(shiftedStart.getTime() + duration)
 
                             const ev = clone(newEvent)

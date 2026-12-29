@@ -9,7 +9,7 @@ import { startBackup } from "../data/backup"
 import { defaultSettings, defaultSyncedSettings } from "../data/defaults"
 import { _store, safeStoreSet } from "../data/store"
 import { sendMain, sendToMain } from "../IPC/main"
-import { deleteFile, doesPathExist, getDataFolderPath, parseShow, readFile, writeFile } from "../utils/files"
+import { deleteFile, doesPathExist, getDataFolderPath, parseShow, readFile, sanitizeFileName, writeFile } from "../utils/files"
 import { checkIfMatching, clone, wait } from "../utils/helpers"
 import { renameShows } from "../utils/shows"
 
@@ -22,6 +22,14 @@ export async function save(data: SaveData) {
     if (isSaving) return
     isSaving = true
 
+    try {
+        await saveData(data)
+    } finally {
+        isSaving = false
+    }
+}
+
+async function saveData(data: SaveData) {
     // auto backup right after startup does not need to write again
     const isAutoBackupOnly = !!data.customTriggers?.backup && !!data.customTriggers?.isAutoBackup && !data.customTriggers?.autosave && !data.closeWhenFinished
     if (isAutoBackupOnly) {
@@ -30,7 +38,6 @@ export async function save(data: SaveData) {
 
         startBackup({ customTriggers: data.customTriggers }).catch((err) => console.error("Backup failed:", err))
         sendToMain(ToMain.SAVE2, { closeWhenFinished: false, customTriggers: data.customTriggers })
-        isSaving = false
         return
     }
 
@@ -82,7 +89,8 @@ export async function save(data: SaveData) {
     if (data.showsCache) Object.entries(data.showsCache).forEach(saveShow)
     function saveShow([id, value]: [string, any]) {
         if (!value || !isValidJSON(value)) return
-        const filePath: string = path.join(showsPath, String(value.name || id) + ".show")
+        const safeName = sanitizeFileName(String(value.name || "")) || id
+        const filePath: string = path.join(showsPath, safeName + ".show")
         writeFile(filePath, JSON.stringify([id, value]), id)
     }
 
@@ -111,8 +119,6 @@ export async function save(data: SaveData) {
 
     if (data.closeWhenFinished) await wait(300) // make sure files are written before closing
     if (!reset) sendToMain(ToMain.SAVE2, { closeWhenFinished: data.closeWhenFinished, customTriggers: data.customTriggers })
-
-    isSaving = false
 }
 
 function isValidJSON(object: any) {

@@ -4,9 +4,10 @@
     import type { ProjectShowRef, Tree } from "../../../types/Projects"
     import type { ShowType } from "../../../types/Show"
     import { addProjectItem, addToProject, updateRecentlyAddedFiles } from "../../converters/project"
-    import { actions, activeFocus, activePopup, activeProject, activeShow, contextActive, drawer, drawerTabsData, editingProjectTemplate, focusMode, fullColors, playerVideos, popupData, projects, projectTemplates, projectView, recentFiles, selected, shows, special } from "../../stores"
+    import { actions, activeFocus, activePopup, activeProject, activeShow, contentProviderData, contextActive, drawer, drawerTabsData, editingProjectTemplate, focusMode, fullColors, playerVideos, popupData, projects, projectTemplates, projectView, providerItemLinks, recentFiles, selected, special } from "../../stores"
     import { triggerFunction } from "../../utils/common"
     import { getAccess } from "../../utils/profile"
+    import { isProjectItemLinked } from "../../utils/providerItemLinks"
     import { getActionIcon } from "../actions/actions"
     import { getTimeUntilClock } from "../drawer/timers/timers"
     import { openDrawer } from "../edit/scripts/edit"
@@ -24,7 +25,7 @@
     import Center from "../system/Center.svelte"
     import DropArea from "../system/DropArea.svelte"
     import SelectElem from "../system/SelectElem.svelte"
-    import { clipboardToProject } from "./project"
+    import { clipboardToProject, isProjectLinked } from "./project"
 
     export let tree: Tree[]
     export let recentlyUsedList: any[] = []
@@ -55,6 +56,7 @@
     $: projectId = isTemplate ? $editingProjectTemplate : $activeProject
 
     $: currentProject = isTemplate ? $projectTemplates[$editingProjectTemplate] : $activeProject ? $projects[$activeProject] : null
+    $: isProviderProject = !isTemplate && isProjectLinked(currentProject, $activeProject, $contentProviderData)
 
     // close if not existing
     $: if ($activeProject && !currentProject) activeProject.set(null) // projectView.set(true)
@@ -116,6 +118,8 @@
                 shouldPasteText = false
             })
     }
+
+    $: projectSelectData = projectItemsList.map((show, index) => (typeof show === "object" ? { ...show, name: show.name || removeExtension(getFileName(show.id)), index } : null))
 
     let splittedProjectsList: { color: string; items: ProjectShowRef[] }[] = []
     $: if (projectItemsList) splitProjectItemsToSections()
@@ -273,9 +277,9 @@
 
                     <div class="listSection" style="{splittedItemsList.color ? `--border-color: ${splittedItemsList.color};` : ''}{isCollapsed && splittedItemsList.items.length > 1 ? 'border-bottom: 3px solid var(--primary-lighter);' : ''}">
                         {#each splittedItemsList.items as show, i}
-                            {@const index = show.index}
+                            {@const index = show.index ?? 0}
                             {@const triggerAction = show.data?.settings?.triggerAction || $special.sectionTriggerAction}
-                            {@const pcoLink = !!$shows[show.id]?.quickAccess?.pcoLink}
+                            {@const providerLink = isProviderProject && isProjectItemLinked(currentProject, show, $providerItemLinks)}
                             {@const isFirst = i === 0}
                             {@const isLast = i === splittedItemsList.items.length - 1}
                             {@const borderRadiusStyle = `${isFirst ? "border-top-right-radius: 10px;" : ""}${isLast ? "border-bottom-right-radius: 10px;" : ""}`}
@@ -288,7 +292,7 @@
                             {:else if show.type === "DIVIDER"}
                                 <div style="border-top: 1px solid var(--primary-lighter);margin: 5px 0;"></div>
                             {:else}
-                                <SelectElem id="show" dropAbove={isFirst} triggerOnHover data={{ ...show, name: show.name || removeExtension(getFileName(show.id)), index }} {fileOver} borders={show.type === "show_placeholder" ? "all" : "edges"} trigger="column" draggable={!isLocked} selectable={!isLocked}>
+                                <SelectElem id="show" dropAbove={isFirst} triggerOnHover data={projectSelectData[index]} shiftRange={projectSelectData} {fileOver} borders={show.type === "show_placeholder" ? "all" : "edges"} trigger="column" draggable={!isLocked} selectable={!isLocked}>
                                     {#if show.type === "section"}
                                         <MaterialButton
                                             {isActive}
@@ -340,7 +344,7 @@
                                             {/if}
                                         </MaterialButton>
                                     {:else}
-                                        <ShowButton id={show.id} {show} {index} class={projectReadOnly ? "" : `context #${pcoLink ? "pco_item__" : ""}project_${getContextMenuId(show.type)}`} style={borderRadiusStyle} icon isProject />
+                                        <ShowButton id={show.id} {show} {index} class={projectReadOnly ? "" : `context #${isProviderProject ? `provider_item${providerLink ? "" : "_unlinked"}` : `project_${getContextMenuId(show.type)}`}`} style={borderRadiusStyle} icon isProject />
                                     {/if}
                                 </SelectElem>
                             {/if}
@@ -387,6 +391,13 @@
                                         // convert to image? - probably better not to, this can be done via import
                                         // if (type === "pdf") sendMain(Main.PDF_TO_IMAGE, { filePath: path })
                                         addToProject(null, [path])
+
+                                        // mark as cleared so it does not show in the list again
+                                        recentFiles.update((a) => {
+                                            a.cleared = [...a.cleared, path]
+                                            return a
+                                        })
+                                        updateRecentlyAddedFiles()
                                     }}
                                     title="context.addToProject: <b>{name}</b>"
                                     tab

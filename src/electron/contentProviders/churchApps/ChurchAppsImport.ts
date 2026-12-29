@@ -57,9 +57,19 @@ export class ChurchAppsImport {
 
         if (planItems?.length) {
             for (const pi of planItems) {
+                if (pi.itemType && pi.itemType !== "header" && !pi.children?.length) {
+                    const result = await this.processChildItem(pi)
+                    if (result) {
+                        this.shows.push({ id: result.showId, ...result.show })
+                        projectItems.push({ type: "show", id: result.showId, scheduleLength: result.seconds })
+                        continue
+                    }
+                }
+
                 projectItems.push({
                     type: "section",
                     id: uid(5),
+                    providerItemId: pi.id || `section_${pi.label || ""}`,
                     name: pi.label || "",
                     scheduleLength: pi.seconds,
                     notes: [pi.description, pi.assignees].filter(Boolean).join("\n")
@@ -80,6 +90,7 @@ export class ChurchAppsImport {
                     projectItems.push({
                         type: "section",
                         id: uid(5),
+                        providerItemId: section.id || `section_${section.name || ""}`,
                         name: section.name || "",
                         scheduleLength: 0,
                         notes: ""

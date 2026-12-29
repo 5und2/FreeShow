@@ -9,14 +9,15 @@
     export let id: string
     export let outputId = ""
     export let preview = false
+    export let mirror = false
 
     let data: { type: "youtube" | "vimeo"; id: string; name?: string } | null = null
-    $: if ($activeShow && !$playerVideos[id]) getProjectData()
+    $: if (!$playerVideos[id]) getProjectData()
     function getProjectData() {
         const showMedia = _show($activeShow?.id || "").get("media")?.[id]
         if ((showMedia as any)?.data) data = (showMedia as any).data
         else if (showMedia?.type === "youtube" || showMedia?.type === "vimeo") data = { type: showMedia.type, id: showMedia.id || showMedia.path || id, name: showMedia.name }
-        else data = $projects[$activeProject || ""]?.shows.find((a) => a.index === $activeShow?.index)?.data || null
+        else data = $projects[$activeProject || ""]?.shows.find((a) => (typeof $activeShow?.index === "number" ? a.index === $activeShow?.index : a.id === id))?.data || null
     }
 
     $: video = $playerVideos[id] || data
@@ -27,23 +28,33 @@
     // TODO: looping player videos does not work!
 
     let actualVideoTime = 0
+    let lastLive: { time: number; at: number } | null = null
 
     let unsubscribe: (() => void) | null = null
     $: if (id && outputId) {
         unsubscribe?.()
         actualVideoTime = 0
+        lastLive = null
         unsubscribe = videoSync(id, outputId, (data) => {
             if (!video) return
 
-            // update video time if significant difference
-            const seekOffset = data.paused ? 0.5 : 2
-            if (data.currentTime !== undefined && Math.abs(actualVideoTime - data.currentTime) > seekOffset) {
-                videoTime = data.currentTime
+            if (data.currentTime !== undefined) {
+                if (data.isLive) {
+                    const now = performance.now()
+                    if (lastLive) {
+                        const expected = lastLive.time + (data.paused ? 0 : (now - lastLive.at) / 1000)
+                        if (Math.abs(data.currentTime - expected) > 1.5) videoTime = data.currentTime
+                    }
+                    lastLive = { time: data.currentTime, at: now }
+                } else if (Math.abs(actualVideoTime - data.currentTime) > (data.paused ? 0.5 : 2)) {
+                    // update video time if significant difference
+                    videoTime = data.currentTime
+                }
             }
 
-            videoData.loop = data.loop
-            videoData.paused = data.paused
-            videoData.muted = data.muted
+            if (videoData.loop !== data.loop) videoData.loop = data.loop
+            if (videoData.paused !== data.paused) videoData.paused = data.paused
+            if (videoData.muted !== data.muted) videoData.muted = data.muted
         })
     }
 
@@ -54,10 +65,10 @@
 
 {#if video?.type === "youtube"}
     {#key video.id}
-        <YouTube id={video.id} bind:videoData bind:videoTime bind:actualVideoTime {preview} on:loaded on:ended />
+        <YouTube id={video.id} bind:videoData bind:videoTime bind:actualVideoTime {preview} {mirror} on:loaded on:ended />
     {/key}
 {:else if video?.type === "vimeo"}
     {#key video.id}
-        <Vimeo id={video.id} bind:videoData bind:videoTime bind:actualVideoTime {preview} on:loaded />
+        <Vimeo id={video.id} bind:videoData bind:videoTime bind:actualVideoTime {preview} {mirror} on:loaded />
     {/key}
 {/if}

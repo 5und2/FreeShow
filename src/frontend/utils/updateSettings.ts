@@ -32,6 +32,7 @@ import {
     categories,
     cloudSyncData,
     contentProviderData,
+    providerItemLinks,
     customFonts,
     customMetadata,
     customizedIcons,
@@ -169,13 +170,6 @@ export function updateSettings(data: any) {
         )
     }
 
-    // remote
-    const disabled = data.disabledServers || {}
-    if (disabled.remote === undefined) disabled.remote = false
-    if (disabled.stage === undefined) disabled.stage = false
-    const customPorts: { [key: string]: number } = data.ports || { remote: 5510, stage: 5511 }
-    sendMain(Main.START, { ports: customPorts, max: data.maxConnections === undefined ? 10 : data.maxConnections, disabled, data: get(serverData) })
-
     // theme
     let currentTheme = get(themes)[data.theme]
     if (currentTheme?.colors) {
@@ -199,6 +193,13 @@ export function updateSettings(data: any) {
     loaded.set(true)
 
     window.api.send("LOADED")
+
+    // remote (after main window has finished loading)
+    const disabled = data.disabledServers || {}
+    if (disabled.remote === undefined) disabled.remote = false
+    if (disabled.stage === undefined) disabled.stage = false
+    const customPorts: { [key: string]: number } = data.ports || { remote: 5510, stage: 5511 }
+    sendMain(Main.START, { ports: customPorts, max: data.maxConnections === undefined ? 10 : data.maxConnections, disabled, data: get(serverData) })
 }
 
 // pre v1.6.1
@@ -240,7 +241,14 @@ function convertTriggersToActions(data: any) {
 
 export function restartOutputs(specificId = "") {
     const allOutputs = keysToID(get(outputs))
-    const outputIds = specificId ? [specificId] : allOutputs.filter((a) => a.enabled).map(({ id }) => id)
+    // offscreen outputs first, so a displayed output can join their render regardless of settings order
+    const rendersOffscreen = (o: Output) => !!(o.ndi || o.omt || o.webrtc || o.rtmp || o.blackmagic || o.invisible)
+    const outputIds = specificId
+        ? [specificId]
+        : allOutputs
+              .filter((a) => a.enabled)
+              .sort((a, b) => Number(rendersOffscreen(b)) - Number(rendersOffscreen(a)))
+              .map(({ id }) => id)
 
     outputIds.forEach((id: string) => {
         const output: Output = get(outputs)[id]
@@ -469,6 +477,7 @@ const updateList: { [key in SaveListSettings | SaveListSyncedSettings]: any } = 
         if (v?.length > 1) contentProviderData.set({ ...get(contentProviderData), churchApps: { syncCategories: v } })
     },
     contentProviderData: (v: any) => contentProviderData.set(v),
+    providerItemLinks: (v: any) => providerItemLinks.set(v || {}),
     obsData: (v: any) => obsData.set(v),
     effects: (a: any) => effects.set(a),
     deletedDefaults: (a: any) => deletedDefaults.set({ ...get(deletedDefaults), ...a }),

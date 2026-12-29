@@ -18,7 +18,8 @@ import { getFirstActiveOutput, getOutputResolution } from "./output"
 
 export function getExtension(path: string): string {
     if (typeof path !== "string") return ""
-    if (path.includes("?")) path = path.slice(0, path.indexOf("?"))
+    // macOS allows local file names to have "?"
+    if (path.startsWith("http://") || path.startsWith("https://")) if (path.includes("?")) path = path.slice(0, path.indexOf("?"))
     if (path.indexOf(".") < 0) return path.startsWith("freeshow-protected://") ? "mp4" : path
     return path.substring(path.lastIndexOf(".") + 1).toLowerCase()
 }
@@ -394,7 +395,8 @@ export function addVideoMarker(id: string, time: number, name: string = "") {
 export function getMediaStyle(mediaObj: MediaStyle | undefined, currentStyle: Styles | undefined) {
     const fitOptions = {
         blurAmount: currentStyle?.blurAmount ?? 6,
-        blurOpacity: currentStyle?.blurOpacity || 0.3
+        blurOpacity: currentStyle?.blurOpacity || 0.3,
+        fitPosition: currentStyle?.fitPosition === "start" ? "0% 0%" : currentStyle?.fitPosition === "end" ? "100% 100%" : "center"
     }
 
     const mediaStyle: MediaStyle = {
@@ -417,6 +419,7 @@ export function getMediaStyle(mediaObj: MediaStyle | undefined, currentStyle: St
     if (!mediaObj && !currentStyle) return mediaStyle
 
     Object.keys(mediaStyle).forEach((key) => {
+        if (key === "fitOptions" && currentStyle) return
         if (!mediaObj?.[key]) return
         mediaStyle[key] = mediaObj[key]
     })

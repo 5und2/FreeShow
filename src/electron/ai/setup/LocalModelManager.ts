@@ -15,7 +15,7 @@ export async function aiHandleLocalSetup(data: AiSetupOptions): Promise<boolean>
         delete: () => (modelId ? LocalModelManager.deleteModel(engineId, modelId) : LocalModelManager.deleteEngine(engineId))
     }
 
-    return actions[action as keyof typeof actions]?.() ?? false
+    return actions[action]?.() ?? false
 }
 
 const BIN_DIR = path.join(app.getPath("userData"), "bin")
@@ -57,7 +57,7 @@ export class LocalModelManager {
 
         if (engineId === "nemotron") {
             if (manager.isPlatformSupported && !manager.isPlatformSupported()) {
-                return { ready: false, error: "Nemotron transcription is not supported on Intel Mac" }
+                return { ready: false, unsupported: true, error: "Nemotron transcription is not supported on this platform" }
             }
             const modelDir = this.getModelDir(engineId)
             const integrity = await manager.checkIntegrity(modelDir)
@@ -110,7 +110,7 @@ export class LocalModelManager {
     static deleteModel = (engineId: string, modelId: string) => this.removePath(this.getModelPath(engineId, modelId))
     static deleteEngine = (engineId: string) => this.removePath(this.getEngineDir(engineId), true)
 
-    private static ENGINES = ["nemotron"]
+    private static ENGINES = ["nemotron", "sherpa-onnx"]
     static async getDownloadedBinFiles() {
         const files = this.ENGINES.map((engineFolder) => {
             const filePath = path.join(BIN_DIR, engineFolder)

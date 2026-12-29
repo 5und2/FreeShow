@@ -8,19 +8,29 @@ import { setOutputAlwaysOnTop } from "./OutputAlwaysOnTop"
 import { OutputBounds } from "./OutputBounds"
 
 export class OutputVisibility {
-    static toggleOutputs(data: { outputs: (Output & { id: string })[]; state: boolean; autoStartup?: boolean; autoPosition?: boolean }) {
+    static async toggleOutputs(data: { outputs: (Output & { id: string })[]; state: boolean; force?: boolean; autoStartup?: boolean; autoPosition?: boolean }) {
         const newStates: { id: string; active: boolean | "invisible" }[] = []
+
+        // list order decides stacking; offscreen outputs are created first (awaited) so displayed ones can join their render
+        const rendersOffscreen = (o: Output) => !!(o.ndi || o.omt || o.webrtc || o.rtmp || o.blackmagic || o.invisible)
+        const needsWindow = (o: Output & { id: string }) => {
+            const win = OutputHelper.getOutput(o.id)?.window
+            return !win || win.isDestroyed()
+        }
+        for (const output of data.outputs.filter(needsWindow).filter(rendersOffscreen)) {
+            await OutputHelper.Lifecycle.createOutput(output)
+        }
 
         data.outputs.forEach((output) => {
             const autoPosition = output.boundsLocked ? false : data.autoPosition
-            const newState = OutputVisibility.toggleOutput(output, data.state, data.autoStartup, autoPosition)
+            const newState = OutputVisibility.toggleOutput(output, data.state, data.autoStartup, autoPosition, data.force)
             newStates.push({ id: output.id, active: newState })
         })
 
         toApp(OUTPUT, { channel: "OUTPUT_STATE", data: newStates })
     }
 
-    static toggleOutput(output: Output & { id: string }, state: boolean, autoStartup?: boolean, autoPosition?: boolean) {
+    static toggleOutput(output: Output & { id: string }, state: boolean, autoStartup?: boolean, autoPosition?: boolean, force?: boolean) {
         if (!output?.id) return false
 
         let window: BrowserWindow = OutputHelper.getOutput(output.id)?.window
@@ -43,10 +53,11 @@ export class OutputVisibility {
         const isSingleScreenAutoStartup = autoStartup && displays.length <= 1
         if (isSingleScreenAutoStartup) return false
 
-        let bounds: Rectangle = this.resolveOutputBounds(output, autoPosition)
+        const bounds: Rectangle = this.resolveOutputBounds(output, autoPosition)
 
-        const windowCoveringMain = this.amountCovered(bounds, mainWindow!.getBounds()) > 0.5
-        const invalidWindowPosition = windowCoveringMain && autoPosition && window.isAlwaysOnTop() === true
+        const checkIfCovering = !force && !output.boundsLocked
+        const windowCoveringMain = checkIfCovering ? this.amountCovered(bounds, this.getMainWindowBounds()) > 0.5 : false
+        const invalidWindowPosition = windowCoveringMain && (autoPosition || autoStartup || this.isAlwaysOnTop(window))
 
         if (state === true && !invalidWindowPosition) {
             this.showWindow(window, output.alwaysOnTop !== false)
@@ -75,8 +86,8 @@ export class OutputVisibility {
         // 1. Primary: Preserve valid coordinates if already within an active physical display
         if (displays.length > 0 && hasValidBounds && output.bounds) {
             const isCenterOnDisplay = displays.some((d) => {
-                const centerX = output.bounds!.x + output.bounds!.width / 2
-                const centerY = output.bounds!.y + output.bounds!.height / 2
+                const centerX = output.bounds.x + output.bounds.width / 2
+                const centerY = output.bounds.y + output.bounds.height / 2
                 return centerX >= d.bounds.x && centerX < d.bounds.x + d.bounds.width && centerY >= d.bounds.y && centerY < d.bounds.y + d.bounds.height
             })
 
@@ -85,7 +96,7 @@ export class OutputVisibility {
 
         // 2. Secondary fallback: Look up by target display ID if coordinates are off-screen (e.g. topology changed)
         if (displays.length > 0 && output.screen) {
-            const isCoveringMain = this.amountCovered(outputBounds, mainWindow!.getBounds()) > 0.5
+            const isCoveringMain = this.amountCovered(outputBounds, this.getMainWindowBounds()) > 0.5
             const targetDisplay = isCoveringMain ? null : displays.find((d) => d.id.toString() === output.screen)
             if (targetDisplay) return { ...targetDisplay.bounds }
         }
@@ -103,7 +114,7 @@ export class OutputVisibility {
         const displays = screen.getAllDisplays()
         if (displays.length !== 2) return bounds
 
-        const mainWindowBounds = mainWindow!.getBounds()
+        const mainWindowBounds = this.getMainWindowBounds()
         const amountCoveredByWindow = this.amountCovered(displays[1].bounds, mainWindowBounds)
 
         let secondDisplay = displays[1]
@@ -112,7 +123,9 @@ export class OutputVisibility {
         return { ...secondDisplay.bounds }
     }
 
-    static amountCovered(displayBounds: Rectangle, windowBounds: Rectangle) {
+    static amountCovered(displayBounds: Rectangle, windowBounds: Rectangle | null) {
+        if (!windowBounds) return 0
+
         const overlapX = Math.max(0, Math.min(displayBounds.x + displayBounds.width, windowBounds.x + windowBounds.width) - Math.max(displayBounds.x, windowBounds.x))
         const overlapY = Math.max(0, Math.min(displayBounds.y + displayBounds.height, windowBounds.y + windowBounds.height) - Math.max(displayBounds.y, windowBounds.y))
         const overlapArea = overlapX * overlapY
@@ -121,6 +134,23 @@ export class OutputVisibility {
         const overlapAmount = overlapArea / totalArea
 
         return overlapAmount
+    }
+
+    private static getMainWindowBounds(): Rectangle | null {
+        try {
+            if (!mainWindow || mainWindow.isDestroyed()) return null
+            return mainWindow.getBounds()
+        } catch {
+            return null
+        }
+    }
+
+    private static isAlwaysOnTop(window: BrowserWindow): boolean {
+        try {
+            return !window.isDestroyed() && window.isAlwaysOnTop() === true
+        } catch {
+            return false
+        }
     }
 
     // MacOS Menu Bar

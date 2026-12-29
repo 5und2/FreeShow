@@ -57,8 +57,10 @@
 
 {#key show}
     {#each currentItems as item}
-        {#if show && shouldItemBeShown(item, [], showItemRef, conditionsUpdater)}
-            <SlideItemTransition {transitionEnabled} {isClearing} globalTransition={transition} {item} let:customItem>
+        {#if show && shouldItemBeShown(item, (item.type || "text") === "text" ? [] : currentItems, showItemRef, conditionsUpdater)}
+            {@const itemTransitionEnabled = (!mirror || preview) && transitionEnabled}
+
+            <SlideItemTransition transitionEnabled={itemTransitionEnabled} {isClearing} {preview} globalTransition={transition} {item} let:customItem>
                 <Textbox item={customItem} ref={{ type: "overlay", id }} {mirror} {preview} {outputId} {styleIdOverride} updateDynamicValues={!isClearing} />
             </SlideItemTransition>
         {/if}

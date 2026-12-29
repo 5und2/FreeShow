@@ -1,6 +1,7 @@
 <script lang="ts">
     import { AudioPlayer } from "../../audio/audioPlayer"
     import { cameraManager } from "../../media/cameraManager"
+    import { getLinkedItemStatus } from "../edit/scripts/itemHelpers"
     import {
         actions,
         activeEdit,
@@ -45,6 +46,7 @@
     } from "../../stores"
     import { translateText } from "../../utils/language"
     import { closeContextMenu } from "../../utils/shortcuts"
+    import { isOutputRecording } from "../drawer/live/recorder"
     import { keysToID } from "../helpers/array"
     import Icon from "../helpers/Icon.svelte"
     import { getExtension, getMediaType } from "../helpers/media"
@@ -66,13 +68,26 @@
     let enabled: boolean = menu?.enabled ? true : false
     let customTitle: string = ""
 
+    // "Copy to all slides"
+    const checkLinkedItem = (key: keyof ReturnType<typeof getLinkedItemStatus>) => {
+        if (!getLinkedItemStatus(Number(contextElem?.id?.slice(1)))[key]) hide = true
+    }
+
     const conditions = {
         // slide views
         view_grid: () => ($slidesOptions.mode === "grid" ? (enabled = true) : ""),
         view_simple: () => ($slidesOptions.mode === "simple" ? (enabled = true) : ""),
-        view_groups: () => ($slidesOptions.mode === "groups" ? (enabled = true) : ""),
+        view_groups: () => {
+            if ($slidesOptions.mode === "groups") enabled = true
+            else if (!getLayoutRef().some((a) => a.type === "child")) disabled = true
+        },
+        view_grouped: () => {
+            if ($slidesOptions.mode === "grouped") enabled = true
+            else if (!getLayoutRef().some((a) => a.type === "child")) disabled = true
+        },
         view_list: () => ($slidesOptions.mode === "list" ? (enabled = true) : ""),
         view_lyrics: () => ($slidesOptions.mode === "lyrics" ? (enabled = true) : ""),
+
         rename: () => {
             if ($selected.id === "show" || $selected.id === "show_drawer") {
                 disabled = !!$shows[$selected.data[0]?.id]?.locked // hide
@@ -81,6 +96,10 @@
         delete: () => {
             if ($selected.id === "show" || $selected.id === "show_drawer") {
                 hide = !!$selected.data?.length && $selected.data?.every((a) => !!$shows[a?.id]?.locked)
+            } else if (contextElem?.classList.contains("#output_screen") || contextElem?.classList.contains("#output_screen_stage")) {
+                const output = $outputs[contextElem.id]
+                // disable if currently Live streaming
+                if (output?.rtmpData?.streaming || output?.webrtcData?.streaming) disabled = true
             }
         },
         private: () => {
@@ -232,6 +251,7 @@
         redo: () => {
             if (!$redoHistory.length) disabled = true
         },
+
         text_copy: () => {
             // $spellcheck?.suggestions ||
             if (!window.getSelection()?.toString()) hide = true
@@ -253,6 +273,13 @@
         insert_virtual_break: () => {
             if (window.getSelection()?.toString() || ($activeEdit.type || "show") !== "show" || $activePage !== "edit") hide = true
         },
+
+        // arrange items
+        copy_item_to_all: () => checkLinkedItem("hasOtherSlides"),
+        copy_item_to_following: () => checkLinkedItem("hasFollowingSlides"),
+        delete_item_from_other: () => checkLinkedItem("hasLinkedOther"),
+        delete_item_from_following: () => checkLinkedItem("hasLinkedFollowing"),
+
         createSlideshow: () => {
             hide = $selected.id !== "media" || $selected.data.length < 2
         },
@@ -373,14 +400,11 @@
             if ($forceClock) enabled = true
         },
         recording: () => {
-            if ($activeRecording) {
-                menu.label = "actions.stop_recording"
-                menu.icon = "stop"
-                // enabled = true
-            } else {
-                menu.label = "actions.start_recording"
-                menu.icon = "record"
-            }
+            const previewElem = contextElem?.closest?.(".outputPreview") as HTMLElement | null
+            const outputId = (previewElem && $outputs[previewElem.id] ? previewElem.id : "") || (contextElem?.id && $outputs[contextElem.id] ? contextElem.id : "")
+            const isRec = outputId ? !!$activeRecording?.outputs?.[outputId] : isOutputRecording()
+            menu.label = isRec ? "actions.stop_recording" : "actions.start_recording"
+            menu.icon = isRec ? "stop" : "record"
         },
         mark_played: () => {
             const projectId = $activeProject

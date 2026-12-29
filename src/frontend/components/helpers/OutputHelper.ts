@@ -5,19 +5,29 @@ import type { ProjectShowRef, ShowRef } from "../../../types/Projects"
 import type { LayoutRef, OutSlide, Slide } from "../../../types/Show"
 import { AudioPlayer } from "../../audio/audioPlayer"
 import { sendMain } from "../../IPC/main"
-import { activeFocus, activeProject, activeShow, focusMode, outLocked, outputs, outputSlideCache, projects, showsCache, special } from "../../stores"
+import { activeFocus, activeProject, activeShow, focusMode, outLocked, outputs, outputSlideCache, playerVideos, projects, showsCache, special } from "../../stores"
 import { playFolder, togglePlayingMedia } from "../../utils/shortcuts"
 import { openProjectItem } from "../show/project"
 import { clone } from "./array"
 import { getAllActiveOutputIds, isOutputBound, setOutput } from "./output"
+import { loadShows } from "./setShow"
 import { checkActionTrigger, getFewestOutputLines, getItemWithMostLines, playPdf, updateOut } from "./showActions"
 import { _show } from "./shows"
 import { runActionId } from "../actions/actions"
 
 type Options = { isSpace: boolean; slideLayers: boolean; playNext: boolean }
 
+let lastAdvanceTime = 0
+let lastAdvanceSource = ""
+const ADVANCE_DEBOUNCE_DIFF_SOURCE_MS = 80
+
 export class OutputHelper {
-    static advanceOutputs(e: KeyboardEvent | "next" | "previous" = "next") {
+    static advanceOutputs(e: KeyboardEvent | "next" | "previous" = "next", source = typeof e === "string" ? "action" : "key") {
+        const now = Date.now()
+        if (lastAdvanceSource && lastAdvanceSource !== source && now - lastAdvanceTime < ADVANCE_DEBOUNCE_DIFF_SOURCE_MS) return
+        lastAdvanceTime = now
+        lastAdvanceSource = source
+
         getAllActiveOutputIds().forEach((id) => {
             if (typeof e === "string") this.advanceOutput(id, e === "next" ? "ArrowRight" : "ArrowLeft")
             else this.advanceOutput(id, e.key, { slideLayers: !e.altKey })
@@ -101,7 +111,7 @@ export class OutputHelper {
     // don't go to next if active is same as currently outputted video/audio
     private static toggleActiveMedia(outputId: string) {
         const outBg = this.getOut(outputId).background
-        if ((outBg?.type === "video" || outBg?.type === "player") && (outBg?.path || outBg?.id) === this.getActiveItem()?.id) {
+        if ((outBg?.type === "video" || (outBg?.type === "player" && get(playerVideos)[outBg?.id || ""]?.type !== "website")) && (outBg?.path || outBg?.id) === this.getActiveItem()?.id) {
             togglePlayingMedia()
             return true
         }
@@ -130,6 +140,9 @@ export class OutputHelper {
     private static changeProjectItem(outputId: string, item: OutSlide | ShowRef | null = null, next: boolean, options: Options) {
         if (!get(focusMode) && get(special).nextItemOnLastSlide === false) return
 
+        // if any active output can still advance within the current show, wait for output(s) to reach end of show before changing project item
+        if (this.canAnyOutputAdvanceInActiveShow(next, options, item)) return
+
         const projectItems = this.getProjectItems()
         const projectItemIndex = this.getProjectItemIndex(item)
         let newIndex = projectItemIndex + (next ? 1 : -1)
@@ -152,14 +165,10 @@ export class OutputHelper {
             if (!newItem) return
 
             activeFocus.set({ id: newItem.id, index: newIndex, type: newItem.type || "show" })
+            this.currentActiveShow = { time: 0, show: null }
 
             // play directly in focus mode
-            if ((newItem.type || "show") === "show") {
-                const newOut = this.getSubsequent(outputId, { id: newItem.id, layout: newItem.layout }, next)
-                if (newOut) this.playSlide(outputId, newOut, options.slideLayers)
-            } else {
-                this.playItem(outputId, newItem, next, options)
-            }
+            this.playProjectItem(outputId, newItem, next, options)
             return
         }
 
@@ -172,22 +181,38 @@ export class OutputHelper {
         const newItem = projectItems[newIndex]
         if (!newItem) return
 
-        this.runSectionAction(newItem)
-
-        openProjectItem(get(activeProject) || "", newIndex)
+        // avoid running section action / opening project item multiple times when synced outputs advance together
+        const now = Date.now()
+        if (this.lastChangedProjectItem.index !== newIndex || now - this.lastChangedProjectItem.time > 50) {
+            this.lastChangedProjectItem = { time: now, index: newIndex }
+            this.runSectionAction(newItem)
+            openProjectItem(get(activeProject) || "", newIndex)
+        }
 
         // play directly from "Next slide timer" & "nextAfterMedia"
-        if (options.playNext) {
-            if ((newItem.type || "show") === "show") {
-                // allow show to load first
-                setTimeout(() => {
-                    const newOut = this.getSubsequent(outputId, { id: newItem.id, layout: newItem.layout }, next)
-                    if (newOut) this.playSlide(outputId, newOut, options.slideLayers)
-                }, 10)
-            } else {
-                this.playItem(outputId, newItem, next, options)
-            }
+        if (options.playNext) this.playProjectItem(outputId, newItem, next, options)
+    }
+
+    private static playProjectItem(outputId: string, newItem: ProjectShowRef, next: boolean, options: Options) {
+        if ((newItem.type || "show") === "show") {
+            // allow show to load first
+            loadShows([newItem.id]).then(() => {
+                const newOut = this.getSubsequent(outputId, { id: newItem.id, layout: newItem.layout }, next)
+                if (newOut) this.playSlide(outputId, newOut, options.slideLayers)
+            })
+        } else {
+            this.playItem(outputId, newItem, next, options)
         }
+    }
+
+    private static canAnyOutputAdvanceInActiveShow(next: boolean, options: Options, item: OutSlide | ShowRef | null = null): boolean {
+        const targetId = item?.id || this.getActiveItem()?.id
+        if (!targetId) return false
+
+        return getAllActiveOutputIds().some((id) => {
+            const show = this.getShow(id, next, options)
+            return show?.id === targetId && !!this.getSubsequent(id, show, next)
+        })
     }
 
     private static runSectionAction(item: ProjectShowRef | undefined) {
@@ -281,9 +306,9 @@ export class OutputHelper {
             return (outBackground?.path || outBackground?.id) === item.id
         }
 
-        if (item.type === "overlay") {
-            const outOverlays = out.overlays || []
-            return outOverlays.includes(item.id || "")
+        if (item.type === "overlay" || item.type === "effect") {
+            const list = item.type === "effect" ? out.effects || [] : out.overlays || []
+            return list.includes(item.id || "")
         }
 
         if (item.type === "audio") {
@@ -307,6 +332,8 @@ export class OutputHelper {
 
     private static outShowIsSameAsActive(outSlide: OutSlide | null, active: OutSlide | null) {
         if (!outSlide || !active) return false
+        // the same show can be added multiple times in a project (e.g. a blank show)
+        if (typeof outSlide.projectIndex === "number" && typeof active.projectIndex === "number" && outSlide.projectIndex !== active.projectIndex) return false
         return outSlide.id === active.id && outSlide.layout === active.layout
     }
 
@@ -461,6 +488,7 @@ export class OutputHelper {
 
     // store active show so we can reference it in case we have multiple outputs and the first changes the active show
     private static currentActiveShow: { time: number; show: ShowRef | null } = { time: 0, show: null }
+    private static lastChangedProjectItem: { time: number; index: number } = { time: 0, index: -1 }
     private static getActiveItem() {
         // use the last active if less than 50ms ago
         if (this.currentActiveShow.time > Date.now() - 50) return this.currentActiveShow.show
@@ -518,9 +546,10 @@ export class OutputHelper {
         this.previousOutputted = null
         const out = this.getOut(outputId)
 
-        // Overlays
-        if (item.type === "overlay") {
-            setOutput("overlays", item.id, false, "", true)
+        // Overlays & Effects
+        if (item.type === "overlay" || item.type === "effect") {
+            const key = item.type === "effect" ? "effects" : "overlays"
+            setOutput(key, item.id, false, "", true)
             return
         }
 

@@ -5,13 +5,14 @@
     import { Main } from "../../../types/IPC/Main"
     import type { MediaStyle } from "../../../types/Main"
     import { requestMain, sendMain } from "../../IPC/main"
-    import { activeProject, activeRename, audioChannelsData, focusMode, media, outLocked, outputs, playingVideos, projects, videoMarkers } from "../../stores"
+    import { activeProject, activeRename, audioChannelsData, focusMode, media, outLocked, outputs, playingVideos, projects, styles, videoMarkers } from "../../stores"
     import { translateText } from "../../utils/language"
     import Icon from "../helpers/Icon.svelte"
     import T from "../helpers/T.svelte"
     import { addVideoMarker, enableSubtitle, encodeFilePath, getExtension, getFileName, getMediaLayerType, removeExtension } from "../helpers/media"
-    import { getFirstActiveOutput, setOutput } from "../helpers/output"
+    import { getActiveOutputs, getFirstActiveOutput, setOutput } from "../helpers/output"
     import { joinTime, secondsToTime } from "../helpers/time"
+    import FloatingBadge from "../input/FloatingBadge.svelte"
     import FloatingInputs from "../input/FloatingInputs.svelte"
     import HiddenInput from "../inputs/HiddenInput.svelte"
     import HoverButton from "../inputs/HoverButton.svelte"
@@ -37,10 +38,11 @@
     // $: console.trace(show)
     // $: console.trace(videoTime)
 
-    $: subtitleData = $media[mediaPath] || {}
-    $: tracks = subtitleData.tracks || []
-    $: subtitle = subtitleData.subtitle || ""
-    $: if (type !== "player" && mediaPath && subtitleData.tracks === undefined) sendMain(Main.MEDIA_TRACKS, { path: mediaPath })
+    $: mediaData = $media[mediaPath] || {}
+
+    $: tracks = mediaData.tracks || []
+    $: subtitle = mediaData.subtitle || ""
+    $: if (type !== "player" && mediaPath && mediaData.tracks === undefined) sendMain(Main.MEDIA_TRACKS, { path: mediaPath })
 
     export let mediaStyle: MediaStyle = {}
 
@@ -164,6 +166,7 @@
 
         // timeout for loading, because if the video is not loaded in time it will start playing, but that's fine
         setTimeout(() => {
+            if (playingInOutput) return
             videoData.paused = true
             videoTime = videoData.duration ? videoData.duration / 2 : 0
         }, 2000)
@@ -185,13 +188,23 @@
         shouldLoop = typeof projectItem?.loop === "boolean" ? projectItem.loop : videoType === "background" ? true : false
         shouldBeMuted = typeof projectItem?.muted === "boolean" ? projectItem.muted : videoType === "background" ? true : false
     }
+
+    // layer type
+    $: isStandalone = videoType === "foreground" || (videoType !== "background" && (type === "image" || !shouldLoop))
+    $: hasOutputWithoutBackground = getActiveOutputs($outputs, true, true, true).some((id) => {
+        const layers = $styles[$outputs[id]?.style || ""]?.layers
+        return Array.isArray(layers) && !layers.includes("background")
+    })
+
     function playVideo(startAt = 0) {
         if ($outLocked) return
 
         let loop = shouldLoop
         let muted = shouldBeMuted
-        if (videoType === "foreground" || (videoType !== "background" && !shouldLoop)) clearSlide()
-        let bg: any = { type, startAt, muted, loop, ...mediaStyle, ignoreLayer: videoType === "foreground" }
+
+        if (isStandalone) clearSlide(true)
+
+        let bg: any = { type, startAt, muted, loop, ...mediaStyle, fit: mediaData.fit || "", isStandalone }
 
         if (type === "player") bg.id = mediaPath
         else {
@@ -319,7 +332,7 @@
         pausedByEdit = false
     }
 
-    $: mediaStyleString = `width: 100%;height: 100%;filter: ${mediaStyle.filter || ""};object-fit: ${mediaStyle.fit === "blur" ? "contain" : mediaStyle.fit || "contain"};transform: scale(${mediaStyle.flipped ? "-1" : "1"}, ${mediaStyle.flippedY ? "-1" : "1"});`
+    $: mediaStyleString = `width: 100%;height: 100%;filter: ${mediaStyle.filter || ""};object-fit: ${mediaStyle.fit === "blur" ? "contain" : mediaStyle.fit || "contain"};object-position: ${mediaStyle.fit === "cover" ? mediaStyle.fitOptions?.fitPosition || "center" : "center"};transform: scale(${mediaStyle.flipped ? "-1" : "1"}, ${mediaStyle.flippedY ? "-1" : "1"});`
     $: mediaStyleBlurString = `position: absolute;filter: ${mediaStyle.filter || ""} blur(${mediaStyle.fitOptions?.blurAmount ?? 6}px) opacity(${mediaStyle.fitOptions?.blurOpacity || 0.3});object-fit: cover;width: 100%;height: 100%;transform: scale(${mediaStyle.flipped ? "-1" : "1"}, ${mediaStyle.flippedY ? "-1" : "1"});`
 
     let blurVideo: HTMLVideoElement | undefined
@@ -359,7 +372,11 @@
 </script>
 
 {#key mediaPath || showId}
-    <div id={mediaPath || showId} class="media context #media{type === 'player' ? '_player' : ''}_preview" style="flex: 1;overflow: hidden;">
+    <div id={mediaPath || showId} class="media context #media{type === 'player' ? '_player' : ''}_preview" style="flex: 1;overflow: hidden;position: relative;">
+        {#if isStandalone && hasOutputWithoutBackground}
+            <FloatingBadge icon="type_foreground" title="preview.standalone" />
+        {/if}
+
         <!-- TODO: info about: CTRL click to play at current pos -->
         <HoverButton hide={playingInOutput} icon="play" size={10} on:click={(e) => playVideo(e.ctrlKey || e.metaKey ? videoTime : 0)}>
             {#if type === "player"}
@@ -374,7 +391,7 @@
                 <video style={mediaStyleString} src={encodeFilePath(mediaPath)} on:loadedmetadata={onLoad} on:playing={onPlay} bind:this={video} bind:currentTime={videoTime} bind:paused={videoData.paused} bind:duration={videoData.duration} bind:muted={videoData.muted} volume={Math.min(1, Math.max(0, mainVol))} loop={videoData.loop}>
                     <track kind="captions" src="" label="No captions available" />
                     {#each tracks as track}
-                        <track label={track.name} srclang={track.lang} kind="subtitles" src="data:text/vtt;charset=utf-8,{encodeURI(track.vtt)}" />
+                        <track label={track.name} srclang={track.lang} kind="subtitles" src="data:text/vtt;charset=utf-8,{encodeURIComponent(track.vtt)}" />
                     {/each}
                 </video>
 

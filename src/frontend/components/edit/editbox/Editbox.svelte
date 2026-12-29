@@ -1,10 +1,9 @@
 <script lang="ts">
-    import type { Item } from "../../../../types/Show"
-    import { activeEdit, activeShow, openToolsTab, os, outputs, showsCache, special, templates, variables } from "../../../stores"
+    import type { Item, Slide } from "../../../../types/Show"
+    import { activeEdit, activeShow, isOptimizedMode, openToolsTab, os, outputs, overlays, showsCache, templates, variables } from "../../../stores"
     import { startResizing } from "../../../utils/cursor"
     import { translateText } from "../../../utils/language"
     import { getAccess } from "../../../utils/profile"
-    import { isComposing } from "../../../utils/shortcuts"
     import { deleteAction } from "../../helpers/clipboard"
     import { isCroppedItem } from "../../helpers/cropping"
     import { history } from "../../helpers/history"
@@ -13,14 +12,17 @@
     import { isSlideLocked } from "../../helpers/show"
     import { createCSSVariables } from "../../helpers/showActions"
     import { getItemStyle, getStyles } from "../../helpers/style"
-    import { getShapeGuideStyle } from "../scripts/shapeOutside"
     import MaterialButton from "../../inputs/MaterialButton.svelte"
     import SlideItems from "../../slide/SlideItems.svelte"
+    import { handleEmptyMediaClick } from "../scripts/itemHelpers"
+    import { getShapeGuideStyle, getShapeOutsideStyle, parseShapeOutsideValue } from "../scripts/shapeOutside"
+    import { addStyleString } from "../scripts/textStyle"
     import EditboxCropping from "./EditboxCropping.svelte"
     import EditboxLines from "./EditboxLines.svelte"
     import EditboxPlain from "./EditboxPlain.svelte"
 
     export let item: Item | null
+    export let slide: Slide | null = null // only for condition
     export let filter = ""
     export let backdropFilter = ""
     export let ref: {
@@ -41,6 +43,40 @@
     let cropActive = false
     let cropPreview = { top: 0, right: 0, bottom: 0, left: 0 }
 
+    // reduce opacity of all items on top, so we can fully see and control the selected item
+    function overlapsSelected(elem: HTMLElement | undefined, selectedItems: number[], currentIndex: number, _style?: string, _slideItems?: Item[]) {
+        if (!elem || !selectedItems.length || selectedItems.includes(currentIndex)) return false
+
+        const parent = elem.parentElement
+        if (!parent) return false
+
+        const rect = elem.getBoundingClientRect()
+        return selectedItems.some((selectedIndex) => {
+            if (currentIndex <= selectedIndex) return false
+            const selectedElem = parent.querySelector(`.editItem[data-index="${selectedIndex}"]`)
+            if (!selectedElem) return false
+            const sRect = selectedElem.getBoundingClientRect()
+            const overlapX = Math.min(rect.right, sRect.right) - Math.max(rect.left, sRect.left)
+            const overlapY = Math.min(rect.bottom, sRect.bottom) - Math.max(rect.top, sRect.top)
+            return overlapX >= 5 && overlapY >= 5
+        })
+    }
+
+    $: isAboveSelected = overlapsSelected(itemElem, $activeEdit.items, index, item?.style, slide?.items)
+
+    function updateEmptyMedia(key: "src" | "device", value: any) {
+        const refType = ref.type || "show"
+        if (refType === "overlay" || refType === "template") {
+            ;(refType === "overlay" ? overlays : templates).update((a) => {
+                if (a[ref.id]?.items?.[index]) a[ref.id].items[index][key] = value
+                return a
+            })
+            return
+        }
+
+        history({ id: "setItems", newData: { style: { key, values: [value] } }, location: { page: "edit", show: $activeShow!, slide: ref.id, items: [index] } })
+    }
+
     export let mouse: any = {}
     function mousedown(e: any) {
         if (e.target.closest(".chords") || e.target.closest(".editTools")) return
@@ -55,18 +91,41 @@
         const isSelected = $activeEdit.items.includes(index)
 
         if (rightClick) {
-            if (!isSelected) activeEdit.update((ae) => { ae.items = [index]; return ae })
+            if (!isSelected)
+                activeEdit.update((ae) => {
+                    ae.items = [index]
+                    return ae
+                })
         } else if (e.shiftKey) {
-            if (!isSelected) activeEdit.update((ae) => { ae.items.push(index); return ae })
+            if (!isSelected)
+                activeEdit.update((ae) => {
+                    ae.items.push(index)
+                    return ae
+                })
         } else if (!isSelected) {
-            activeEdit.update((ae) => { ae.items = [index]; return ae })
+            activeEdit.update((ae) => {
+                ae.items = [index]
+                return ae
+            })
         } else if ($activeEdit.items.length > 1) {
-            const startX = e.clientX, startY = e.clientY
-            window.addEventListener("mouseup", (upEvent) => {
-                if (Math.hypot(upEvent.clientX - startX, upEvent.clientY - startY) < 4) {
-                    activeEdit.update((ae) => { ae.items = [index]; return ae })
-                }
-            }, { once: true })
+            const startX = e.clientX,
+                startY = e.clientY
+            window.addEventListener(
+                "mouseup",
+                (upEvent) => {
+                    if (Math.hypot(upEvent.clientX - startX, upEvent.clientY - startY) < 4) {
+                        activeEdit.update((ae) => {
+                            ae.items = [index]
+                            return ae
+                        })
+                    }
+                },
+                { once: true }
+            )
+        }
+
+        if (!plain && !isLocked && !rightClick && !e.shiftKey && !e.target.closest(".line, .square, .rotate, .radius, .cropHandle, .cropOverlay, .shapeOutsideGuide")) {
+            handleEmptyMediaClick(e, item, updateEmptyMedia)
         }
 
         // deselect selected text
@@ -117,7 +176,6 @@
     function keydown(e: KeyboardEvent) {
         if (e.key === "Shift") isShiftPressed = true
 
-        if (isComposing(e)) return
         if (cropElem?.handleKeydown(e)) return
 
         if (e.key === "Escape") {
@@ -149,15 +207,15 @@
 
         if (e.ctrlKey || e.metaKey || e.target.closest(".item") === itemElem || !$activeEdit.items.includes(index) || e.target.closest(".item")) return
 
-        if (window.getSelection()) window.getSelection()?.removeAllRanges()
-
-        // timeout to allow CSS to update selected items first if any
+        // timeout to allow inputs (like CSS and font size) to update selected items/text first if any
         setTimeout(() => {
+            if (window.getSelection()) window.getSelection()?.removeAllRanges()
+
             activeEdit.update((ae) => {
                 ae.items = []
                 return ae
             })
-        })
+        }, 60)
     }
 
     $: customOutputId = getFirstActiveOutput($outputs)?.id || ""
@@ -220,7 +278,7 @@
     // give CSS access to certain dynamic values
     $: cssVariables = createCSSVariables($variables)
 
-    const isOptimized = $special.optimizedMode
+    const isOptimized = $isOptimizedMode
     let previewCropType: "clip" | "ppt" = "clip"
     $: previewCropType = item?.cropping?.type === "ppt" ? "ppt" : "clip"
     $: previewItem = cropActive && item ? { ...item, cropping: { ...cropPreview, type: previewCropType } } : item
@@ -231,7 +289,49 @@
     $: noTextMode = ref?.type === "template" && $templates[ref?.id]?.settings?.mode === "item"
 
     // Cutout Shape
-    $: shapeGuideStyle = getShapeGuideStyle(getStyles(item?.style)["shape-outside"])
+    let dragShapeOutside: string | null = null
+    $: shapeGuideStyle = getShapeGuideStyle(dragShapeOutside ?? getStyles(item?.style)["shape-outside"])
+    $: canDragShape = !plain && !isLocked && $activeEdit.items.includes(index)
+
+    function shapeGuideMousedown(e: MouseEvent) {
+        if (!canDragShape || !item || !itemElem) return
+        const parsed = parseShapeOutsideValue(getStyles(item.style)["shape-outside"], item.style)
+        const rect = itemElem.getBoundingClientRect()
+        if (parsed.length < 4 || !rect.width || !rect.height) return
+
+        e.stopPropagation()
+        e.preventDefault()
+
+        const [size, topStr, leftStr, radius] = parsed
+        const [startTop, startLeft, baseStyle] = [parseFloat(topStr) || 0, parseFloat(leftStr) || 0, item.style]
+        let [lastTop, lastLeft] = [startTop, startLeft]
+
+        const onMouseMove = (ev: MouseEvent) => {
+            const newTop = Math.min(100, Math.max(0, Math.round(startTop + ((ev.clientY - e.clientY) / rect.height) * 100)))
+            const newLeft = Math.min(100, Math.max(0, Math.round(startLeft + ((ev.clientX - e.clientX) / rect.width) * 100)))
+            if (newTop === lastTop && newLeft === lastLeft) return
+
+            ;[lastTop, lastLeft] = [newTop, newLeft]
+            dragShapeOutside = getShapeOutsideStyle(size, newTop, newLeft, radius, baseStyle)
+        }
+
+        const onMouseUp = () => {
+            window.removeEventListener("mousemove", onMouseMove)
+            window.removeEventListener("mouseup", onMouseUp)
+            if (!dragShapeOutside) return
+
+            const newStyle = addStyleString(baseStyle, ["shape-outside", dragShapeOutside])
+            dragShapeOutside = null
+
+            const refType = ref.type || "show"
+            const location = refType === "show" ? { page: "edit" as const, show: $activeShow || undefined, slide: ref.id, items: [index], override: "shape_outside_drag" } : { page: "edit" as const, id: `${refType}_items`, override: "shape_outside_drag" }
+            const newData = refType === "show" ? { style: { key: "style", values: [newStyle] } } : { key: "items", indexes: [index], subkey: "style", data: [newStyle] }
+            history({ id: refType === "show" ? "setItems" : "UPDATE", newData, oldData: refType === "show" ? undefined : { id: ref.id }, location })
+        }
+
+        window.addEventListener("mousemove", onMouseMove)
+        window.addEventListener("mouseup", onMouseUp)
+    }
 </script>
 
 <!-- on:mouseup={() => chordUp({ showRef: ref, itemIndex: index, item })} -->
@@ -241,22 +341,23 @@
     bind:this={itemElem}
     class={plain ? "editItem" : `editItem item ${isLocked ? "" : "context #edit_box"}`}
     class:selected={$activeEdit.items.includes(index)}
+    class:aboveSelected={isAboveSelected}
     class:decoration={item?.decoration}
     class:isDisabledVariable
     class:chords={chordsMode}
     class:isOptimized
     class:showOverflow={item?.type === "table" || cropActive}
     class:isShiftPressed
-    style="{plain ? 'width: 100%;' : `${getCustomStyle(getItemStyle(item?.style, isCroppedItem(item)), customOutputId)}; outline: ${3 / ratio}px solid rgb(255 255 255 / 0.2);z-index: ${index + 1 + ($activeEdit.items.includes(index) ? 100 : 0)};${filter ? 'filter: ' + filter + ';' : ''}${backdropFilter ? 'backdrop-filter: ' + backdropFilter + ';' : ''}`}{cssVariables}{fixedWidth}"
+    style="{plain ? 'width: 100%;' : `${getCustomStyle(getItemStyle(item?.style, isCroppedItem(item)), customOutputId)}; outline: ${3 / ratio}px solid rgb(255 255 255 / 0.2);z-index: ${index + 1};${filter ? 'filter: ' + filter + ';' : ''}${backdropFilter ? 'backdrop-filter: ' + backdropFilter + ';' : ''}`}{cssVariables}{fixedWidth}"
     data-index={index}
     on:mousedown={mousedown}
     on:dblclick={dblclick}
 >
     {#if !plain}
-        <EditboxPlain {item} {index} {ratio} hideMovebox={cropActive} />
+        <EditboxPlain {item} {slide} {index} {ratio} hideMovebox={cropActive} />
     {/if}
     {#if item?.lines && !noTextMode}
-        <EditboxLines {item} {ref} {index} {editIndex} {plain} {chordsMode} {chordsAction} {isLocked} />
+        <EditboxLines {item} {ref} {index} {editIndex} {plain} {chordsMode} {chordsAction} {isLocked} shapeOutsideOverride={dragShapeOutside} />
     {:else if previewItem}
         {#if previewItem.type === "media" || previewItem.type === "camera"}
             <div class="mediaFrame" class:showOverflow={cropActive}>
@@ -272,7 +373,7 @@
     <EditboxCropping bind:this={cropElem} {item} {index} {ref} {itemElem} {plain} {isLocked} selected={$activeEdit.items.includes(index)} bind:cropActive bind:cropPreview />
 
     {#if shapeGuideStyle && !plain}
-        <div class="shapeOutsideGuide" style={shapeGuideStyle} />
+        <div class="shapeOutsideGuide" style="{shapeGuideStyle}{canDragShape ? 'pointer-events: auto; cursor: move;' : ''}" on:mousedown={shapeGuideMousedown} />
     {/if}
 
     {#if mediaShouldBeBackground}
@@ -334,6 +435,11 @@
     }
     .mediaFrame.showOverflow {
         overflow: visible;
+    }
+
+    .editItem.aboveSelected {
+        pointer-events: none !important;
+        opacity: 0.2 !important;
     }
 
     .item.decoration:not(.selected) {

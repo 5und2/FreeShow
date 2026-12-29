@@ -12,8 +12,9 @@
     import { translateText } from "../../../utils/language"
     import { destroy, receive, send } from "../../../utils/request"
     import { clone, keysToID, sortByName, sortObject } from "../../helpers/array"
-    import { addRtmpDestination, checkFFmpeg, refreshOut, removeRtmpDestination, startRtmpStreaming, startStreaming, stopRtmpStreaming, stopStreaming, toggleOutput, updateOutputRtmpData, updateOutputWebrtcData, updateRtmpDestination } from "../../helpers/output"
+    import { addRtmpDestination, checkFFmpeg, removeRtmpDestination, startRtmpStreaming, startStreaming, stopRtmpStreaming, stopStreaming, toggleOutput, updateOutputRtmpData, updateOutputWebrtcData, updateRtmpDestination } from "../../helpers/output"
     import { hasStreamableDestination } from "../../helpers/rtmpDestinations"
+    import { changeSingleOutputStyle } from "../../helpers/showActions"
     import InputRow from "../../input/InputRow.svelte"
     import Title from "../../input/Title.svelte"
     import MaterialButton from "../../inputs/MaterialButton.svelte"
@@ -35,7 +36,10 @@
         if (!outputId) outputId = currentOutput?.id || ""
         if (!outputId || !$outputs[outputId]) return
 
-        if (key === "style") setTimeout(refreshOut)
+        if (key === "style") {
+            changeSingleOutputStyle(outputId, value || "")
+            return
+        }
 
         outputs.update((a: any) => {
             const out = a[outputId]
@@ -247,7 +251,7 @@
     let blackmagicDevices: Option[] = []
     function getUsedBlackmagicDeviceIds(excludeId = "") {
         return Object.entries($outputs)
-            .filter(([id, o]: any) => id !== excludeId && o.blackmagic && o.blackmagicData?.deviceId)
+            .filter(([id, o]: any) => id !== excludeId && o.blackmagic && typeof o.blackmagicData?.deviceId === "string" && o.blackmagicData.deviceId)
             .map(([_id, o]: any) => String(o.blackmagicData.deviceId))
     }
 
@@ -257,9 +261,10 @@
 
         let newData = $outputs[id]?.blackmagicData
         if (!newData) newData = {}
-        let value = e?.detail?.id || e?.detail?.name || e
+        let value = e?.detail !== undefined ? (e.detail?.id ?? e.detail?.name ?? e.detail) : e
 
         if (key === "deviceId") {
+            if (typeof value !== "string" || !value) return
             const usedIds = getUsedBlackmagicDeviceIds(id)
             if (usedIds.includes(String(value))) {
                 newToast("Device already in use by another output.")
@@ -276,6 +281,7 @@
         setTimeout(() => {
             if (key === "deviceId") {
                 let device = blackmagicDevices.find((a) => a.id === value)
+                alphaSupported = isAlphaSupported()
                 if (!device) return
 
                 let displayModes = device.data?.displayModes || []
@@ -326,8 +332,8 @@
     const receiveBMD = {
         GET_DEVICES: (data) => {
             const parsedData = JSON.parse(data)
-            blackmagicDevices = parsedData.map((a) => ({
-                id: a.deviceHandle,
+            blackmagicDevices = parsedData.map((a, index) => ({
+                id: a.deviceHandle || `bmd-index:${index}`,
                 name: a.displayName || a.modelName,
                 data: {
                     displayModes: a.outputDisplayModes || a.inputDisplayModes,
@@ -335,17 +341,21 @@
                     supportsExternalKeying: a.supportsExternalKeying || false
                 }
             }))
+            alphaSupported = isAlphaSupported()
             // auto-select first available device (not in use)
-            if (blackmagicDevices.length && (!currentOutput?.blackmagicData?.deviceId || !currentOutput?.blackmagicData?.displayModes?.length)) {
+            const currentDeviceId = currentOutput?.blackmagicData?.deviceId
+            const hasValidDevice = typeof currentDeviceId === "string" && blackmagicDevices.some((d) => String(d.id) === currentDeviceId)
+            if (blackmagicDevices.length && (!hasValidDevice || !currentOutput?.blackmagicData?.displayModes?.length)) {
                 const usedIds = getUsedBlackmagicDeviceIds(currentOutput?.id)
-                const availableDevice = blackmagicDevices.find((d) => !usedIds.includes(String(d.id || "")))
-                if (availableDevice) updateBlackmagicData({ detail: { id: availableDevice.id } }, "deviceId")
+                const availableDevice = blackmagicDevices.find((d) => d.id && !usedIds.includes(String(d.id)))
+                if (availableDevice?.id) updateBlackmagicData(String(availableDevice.id), "deviceId")
             }
         }
     }
     receive(BLACKMAGIC, receiveBMD, listenerId)
 
     // Check if alpha keying is supported by the device
+    let alphaSupported = false
     function isAlphaSupported(): boolean {
         const device = blackmagicDevices.find((a) => a.id === currentOutput?.blackmagicData?.deviceId)
         if (!device) return false
@@ -392,7 +402,7 @@
 
     <MaterialDropdown
         label="settings.device"
-        value={currentOutput?.blackmagicData?.deviceId || ""}
+        value={typeof currentOutput?.blackmagicData?.deviceId === "string" ? currentOutput.blackmagicData.deviceId : ""}
         options={(() => {
             const usedIds = getUsedBlackmagicDeviceIds(currentOutput?.id)
             return blackmagicDevices.map((device) => ({
@@ -414,7 +424,7 @@
             <MaterialToggleSwitch label="SDR" title="SDR Encoding (Rec. 709)" checked={currentOutput.blackmagicData?.sdr !== false} defaultValue={true} on:change={(e) => updateBlackmagicData(e.detail, "sdr")} />
         {/if}
 
-        {#if isAlphaSupported()}
+        {#if alphaSupported}
             <MaterialToggleSwitch label="settings.alpha_key" checked={currentOutput.blackmagicData?.alphaKey} on:change={(e) => updateBlackmagicData(e.detail, "alphaKey")} />
         {/if}
     {/if}
@@ -526,8 +536,8 @@
                     </InputRow>
                 {/if}
 
-                <MaterialTextInput label="Stream URL" value={destination.url} placeholder="e.g. rtmp://a.rtmp.youtube.com/live2" on:change={(e) => updateDestination(destination.id, "url", e.detail)} pasteBtn />
-                <MaterialTextInput label="Stream key" value={destination.key} type="password" on:change={(e) => updateDestination(destination.id, "key", e.detail)} pasteBtn />
+                <MaterialTextInput label="Stream URL" value={destination.url} placeholder="e.g. rtmp://a.rtmp.youtube.com/live2" disabled={currentOutput.rtmpData?.streaming} on:change={(e) => updateDestination(destination.id, "url", e.detail)} pasteBtn />
+                <MaterialTextInput label="Stream key" value={destination.key} type="password" disabled={currentOutput.rtmpData?.streaming} on:change={(e) => updateDestination(destination.id, "key", e.detail)} pasteBtn />
 
                 <!-- kept visible after recovery: a destination that reconnects repeatedly still looks
                      "live" between drops, so the count is the only signal that it is struggling -->

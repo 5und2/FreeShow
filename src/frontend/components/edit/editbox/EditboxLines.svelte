@@ -2,10 +2,10 @@
     import { onDestroy, onMount, tick } from "svelte"
     import { uid } from "uid"
     import type { Item, Line } from "../../../../types/Show"
-    import { splitCustomDynamicValues } from "../../../show/slides"
-    import { activeEdit, activeShow, activeStage, overlays, redoHistory, refreshListBoxes, showsCache, special, stageShows, templates } from "../../../stores"
+    import { copySlideLayoutProperties, splitCustomDynamicValues } from "../../../show/slides"
+    import { activeEdit, activeShow, activeStage, isOptimizedMode, overlays, redoHistory, refreshListBoxes, showsCache, stageShows, templates } from "../../../stores"
     import { newToast } from "../../../utils/common"
-    import { getNormalizedKey, isComposing, isFormattingKey } from "../../../utils/shortcuts"
+    import { getNormalizedKey, isFormattingKey } from "../../../utils/shortcuts"
     import T from "../../helpers/T.svelte"
     import { clone } from "../../helpers/array"
     import { history } from "../../helpers/history"
@@ -13,9 +13,9 @@
     import { getLayoutRef } from "../../helpers/show"
     import { _show } from "../../helpers/shows"
     import { getStyles } from "../../helpers/style"
+    import autosize, { getAutoSizeOptions } from "../scripts/autosize"
     import { calculateShapeVerticalOffset, getShapeFloatSide } from "../scripts/shapeOutside"
-    import autosize from "../scripts/autosize"
-    import { getItemText, getLineText, getSelectionRange, setCaret } from "../scripts/textStyle"
+    import { addStyle, getItemStyleAtPos, getItemText, getLineText, getSelectionRange, isSelectionBackward, restoreSelection, setCaret } from "../scripts/textStyle"
     import EditboxChords from "./EditboxChords.svelte"
     import { EditboxHelper } from "./EditboxHelper"
     import { EditboxPaste } from "./EditboxPaste"
@@ -33,6 +33,7 @@
     export let chordsMode = false
     export let chordsAction = ""
     export let isLocked = false
+    export let shapeOutsideOverride: string | null = null // cutout move
 
     let textElem: HTMLElement | undefined
     let html = ""
@@ -101,7 +102,7 @@
     $: lineStyleRadius = lineRadius ? `border-radius: ${lineRadius}px;` : ""
     $: lineStyleBg = lineBg ? `background: ${lineBg};` : ""
 
-    $: shapeOutside = getStyles(item?.style)["shape-outside"]
+    $: shapeOutside = shapeOutsideOverride ?? getStyles(item?.style)["shape-outside"]
     $: shapeFloatSide = getShapeFloatSide(shapeOutside)
 
     let shapeOffsetTop = 0
@@ -140,8 +141,6 @@
     }
 
     function keydown(e: KeyboardEvent) {
-        if (isComposing(e)) return
-
         if (e.key === "Enter" && e.shiftKey) {
             // by default the browser contenteditable will add a <br> instead of our custom <span class="break"> when pressing SHIFT
             // so just prevent shift break!
@@ -225,6 +224,8 @@
         children = addToPos(children, [id], slideIndex)
         _show().slides([parentId]).set({ key: "children", value: children })
 
+        copySlideLayoutProperties(ref.showId || $activeShow?.id || "", slideRef, id)
+
         let parentIndex = slideRef.type === "child" ? slideRef.parent!.layoutIndex : slideRef.layoutIndex
         let parentsBefore = layoutRef.filter((a, i) => i < parentIndex && a.id === parentId)?.length
         let newIndex = $activeEdit.slide! + (parentsBefore + 1)
@@ -270,8 +271,8 @@
         } else if (ref.id) {
             // dont override history when undoing
             let lastRedo = $redoHistory[$redoHistory.length - 1]
-            if (lastRedo?.id === "SHOW_ITEMS") {
-                let previousData = lastRedo.oldData.previousData
+            if ((lastRedo as any)?.id === "SHOW_ITEMS") {
+                let previousData = (lastRedo as any).oldData.previousData
 
                 let historyText = previousData[index]?.lines.reduce((text, line) => (text += getLineText(line)), "")
                 let linesText = newLines.reduce((text, line) => (text += getLineText(line)), "")
@@ -365,6 +366,7 @@
             if (!a[$activeEdit.id!]?.items?.[index]) return a
 
             a[$activeEdit.id!].items[index].lines = newLines
+            delete a[$activeEdit.id!].items[index].autoFontSize
 
             a[$activeEdit.id!].modified = Date.now()
             return a
@@ -374,7 +376,7 @@
     // AUTO SIZE
 
     let loaded = false
-    $: isAuto = item?.auto || (item?.textFit || "none") !== "none"
+    $: isAuto = (item?.textFit || "none") !== "none"
     $: textArray = Array.isArray(item?.lines?.[0]?.text) ? item.lines[0].text : []
     $: itemText = textArray.filter((a) => !a.customType?.includes("disableTemplate")) || []
     $: itemFontSize = Number(getStyles((ref.type === "stage" ? item : itemText[0])?.style, true)?.["font-size"] || "")
@@ -406,7 +408,7 @@
         }
 
         // chords rebuild one span per character whenever the size changes, so never run those per frame
-        if (chordsMode || lastMeasureDuration > SLOW_MEASURE_MS || $special.optimizedMode) {
+        if (chordsMode || lastMeasureDuration > SLOW_MEASURE_MS || $isOptimizedMode) {
             if (autosizeTimeout) clearTimeout(autosizeTimeout)
             autosizeTimeout = setTimeout(() => {
                 autosizeTimeout = null
@@ -445,8 +447,7 @@
         if (signature === lastSignature) return
         lastSignature = signature
 
-        const defaultFontSize = type === "growToFit" ? 100 : itemFontSize
-        const maxFontSize = type === "growToFit" ? itemFontSize : undefined
+        const { defaultFontSize, maxFontSize } = getAutoSizeOptions(type, itemFontSize)
 
         const measureStart = performance.now()
         autoSize = autosize(alignElem, { type, textQuery: ".edit .break span", defaultFontSize, maxFontSize })
@@ -483,10 +484,11 @@
 
             new Array(...line.childNodes).forEach((child: any, j) => {
                 if (child.nodeName === "#text") {
-                    // add "floating" text to previous node (e.g. pressing backspace at the start of a line)
+                    // add "floating" text to previous node (e.g. pressing backspace/delete at the start/end of a line)
                     // preserve style when merging lines with different styling (macOS issue)
                     let lastNode = newLines[pos].text.length - 1
-                    let originalLineStyle = item.lines?.[sourceLine]?.text?.[0]?.style || ""
+                    const mergedLine = (item.lines || []).length > (textElem?.children || []).length && lastNode >= 0 ? sourceLine + 1 : sourceLine
+                    let originalLineStyle = item.lines?.[mergedLine]?.text?.[0]?.style || item.lines?.[sourceLine]?.text?.[0]?.style || ""
                     let lastNodeStyle = lastNode >= 0 ? newLines[pos].text[lastNode]?.style || "" : ""
 
                     // Create new segment if no previous node or styles differ
@@ -662,14 +664,49 @@
         return text.trim()
     }
 
+    const formattingShortcuts: Record<string, { key: string; value: string }> = {
+        b: { key: "font-weight", value: "bold" },
+        i: { key: "font-style", value: "italic" },
+        u: { key: "text-decoration", value: "underline" }
+    }
+
+    function applyFormattingShortcut(e: KeyboardEvent) {
+        const shortcut = formattingShortcuts[getNormalizedKey(e).toLowerCase()]
+        if (!shortcut || !item?.lines?.length || !textElem) return
+
+        const liveSelection = getSelectionRange()
+        if (!liveSelection?.some((line) => line.start !== undefined && line.end !== undefined && line.start !== line.end)) return
+
+        const selectionSnapshot = liveSelection.map((line) => ({ ...line }))
+        const backwardSelection = isSelectionBackward(window.getSelection())
+        const currentVal = getStyles(getItemStyleAtPos(item.lines, liveSelection))[shortcut.key] || ""
+
+        let nextValue = shortcut.value
+        if (shortcut.key === "text-decoration") {
+            const parts = currentVal.split(" ").filter(Boolean)
+            nextValue = (parts.includes(shortcut.value) ? parts.filter((p) => p !== shortcut.value) : [...parts, shortcut.value]).join(" ")
+        } else if (currentVal.includes(shortcut.value)) {
+            nextValue = ""
+        }
+
+        const updatedItem = addStyle(liveSelection, clone(item), [shortcut.key, nextValue])
+        if (!updatedItem.lines) return
+
+        updateLines(updatedItem.lines)
+        requestAnimationFrame(() => textElem && restoreSelection(textElem, selectionSnapshot, backwardSelection))
+    }
+
     function textElemKeydown(e: KeyboardEvent) {
-        if ((e.key === "Enter" || e.key === "Backspace" || e.key === "Delete") && !isComposing(e)) {
+        if (e.key === "Enter" || e.key === "Backspace" || e.key === "Delete") {
             recentKeyboardLineMutationAt = Date.now()
         }
 
         if (e.ctrlKey || e.metaKey) {
-            // Keep rich text changes in BoxStyle handler only.
-            if (isFormattingKey(e)) e.preventDefault()
+            if (isFormattingKey(e)) {
+                e.preventDefault()
+                applyFormattingShortcut(e)
+                return
+            }
         }
 
         if (getNormalizedKey(e).toLowerCase() === "v" && (e.ctrlKey || e.metaKey)) {
@@ -757,7 +794,7 @@
             <div
                 bind:this={textElem}
                 on:mouseup={() => storeCurrentCaretPos()}
-                class="edit context {plain ? '#editbox_text' : '#edit_box__editbox_text'}"
+                class="edit context {plain ? '#editbox_text' : ref?.type === 'stage' ? '#stage_text_item__editbox_text' : '#edit_box__editbox_text'}"
                 class:hidden={chordsMode}
                 class:hasShapeOutside={!!shapeOutside}
                 class:autoSize={isAuto && autoSize && !plain}

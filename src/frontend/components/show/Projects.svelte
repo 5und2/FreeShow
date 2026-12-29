@@ -4,12 +4,13 @@
     import { Main } from "../../../types/IPC/Main"
     import type { Project, Tree } from "../../../types/Projects"
     import { sendMain } from "../../IPC/main"
-    import { activePopup, activeProject, activeRename, contentProviderData, dictionary, drawer, editingProjectTemplate, focusMode, folders, openedFolders, projects, projectTemplates, projectView, providerConnections, showRecentlyUsedProjects, sorted, special } from "../../stores"
+    import { activePopup, activeProject, activeRename, contentProviderData, dictionary, drawer, editingProjectTemplate, focusMode, folders, openedFolders, pcoPlansWithUpdates, projects, projectTemplates, projectView, providerConnections, showRecentlyUsedProjects, sorted, special } from "../../stores"
     import { translateText } from "../../utils/language"
     import { getAccess } from "../../utils/profile"
     import { exportProject } from "../export/project"
     import { shareProjectLink } from "../export/projectLink"
     import { clone, keysToID, removeDuplicateValues, sortByName } from "../helpers/array"
+    import { duplicateShow } from "../helpers/clipboard"
     import { history } from "../helpers/history"
     import { getDefaultProjectName, getProjectName, projectReplacers } from "../helpers/historyHelpers"
     import Icon from "../helpers/Icon.svelte"
@@ -161,7 +162,7 @@
 
     // TEMPLATE
 
-    function createFromTemplate(e: any, id: string) {
+    async function createFromTemplate(e: any, id: string) {
         // prevent extra single click on (template) double click
         let { ctrl, doubleClick, target } = e.detail
 
@@ -177,6 +178,21 @@
         else project.name = getProjectName(project.parent) // use default (auto) project name
 
         let projectId = uid()
+
+        // duplicate any placeholder shows
+        if (project.shows?.length) {
+            project.shows = await Promise.all(
+                project.shows.map(async (item) => {
+                    if (item.type === "show_placeholder" && item.data?.showId) {
+                        // const customName = getProjectName(item.name) - allow {} values...?
+                        const newShowId = await duplicateShow(item.data.showId)
+                        return { id: newShowId, type: "show" }
+                    }
+                    return item
+                })
+            )
+        }
+
         history({ id: "UPDATE", newData: { data: project }, oldData: { id: projectId }, location: { page: "show", id: "project" } })
         setTimeout(() => activeRename.set("project_" + projectId))
     }
@@ -372,7 +388,12 @@
                     {#if recentlyUsedList.length}
                         <p style="margin-left: 42px;font-style: italic;opacity: 0.7;font-size: 1.08em;"><T id="info.recently_used" /></p>
                     {:else}
-                        <p style="max-width: 80%;font-size: 1.08em;">
+                        <p style="max-width: 80%;font-size: 1.08em;display: flex;align-items: center;gap: 8px;">
+                            {#if currentProjectPcoFolderId}
+                                {@const hasUpdates = $pcoPlansWithUpdates.includes($activeProject || "")}
+                                <Icon id={hasUpdates ? "cloud_download" : "cloud"} title={hasUpdates ? "Changes available" : "Planning Center"} size={0.9} white />
+                            {/if}
+
                             {#if currentProject?.name}
                                 {currentProject.name}
                             {:else}
@@ -720,7 +741,7 @@
         overflow: hidden;
     }
     .projectTemplates .scroll {
-        max-height: calc(33px * 4);
+        max-height: calc(33px * 3.6);
         overflow-y: auto;
     }
 

@@ -5,6 +5,7 @@
     import Button from "../../inputs/Button.svelte"
     import MaterialTextInput from "../../inputs/MaterialTextInput.svelte"
     import { mediaRecorderIsPaused, stopMediaRecorder, toggleMediaRecorder } from "./recorder"
+    import VDONinjaInfo from "./VDONinjaInfo.svelte"
 
     export let optionsOpen: boolean
 
@@ -34,9 +35,12 @@
 
 {#if $activeRecording}
     <div class="scroll">
-        <video bind:this={videoElem} muted playsinline>
-            <track kind="captions" />
-        </video>
+        <!-- an output recording is encoded in the capture worker, so there is no stream here -->
+        {#if $currentRecordingStream}
+            <video bind:this={videoElem} muted playsinline>
+                <track kind="captions" />
+            </video>
+        {/if}
 
         <Button style="flex: 0" center on:click={() => (paused = toggleMediaRecorder())} dark>
             <Icon id={paused ? "play" : "pause"} white={paused} size={1.2} right />
@@ -54,7 +58,7 @@
             {/if}
         </FolderPicker> -->
 
-        <Button on:click={stopMediaRecorder} center dark>
+        <Button on:click={() => stopMediaRecorder()} center dark>
             <Icon id="export" size={1.2} right />
             <T id="actions.export_recording" />
         </Button>
@@ -69,6 +73,8 @@
             <MaterialTextInput label="inputs.group" title="settings.comma_seperated" value={$special?.ndiInputGroups || ""} placeholder="public" on:change={(e) => updateSpecial("ndiInputGroups", e.detail)} />
         </div>
     {/if}
+{:else if active === "vdo"}
+    <VDONinjaInfo {optionsOpen} />
 {/if}
 
 <style>

@@ -1,4 +1,4 @@
-import axios from "axios"
+import { fetchRequest } from "./requests"
 import { net } from "electron"
 import type { LyricSearchResult } from "../../types/Main"
 
@@ -24,59 +24,87 @@ export class LyricSearch {
     }
 
     // GENIUS
-    private static getGeniusClient = () => {
-        const Genius = require("genius-lyrics")
-        return new Genius.Client()
+    private static geniusUrls = new Map<string, string>()
+
+    private static fetchGenius = async (url: string) => {
+        const res = await net.fetch(url, { headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" }, signal: AbortSignal.timeout(15_000) })
+        return res.text()
     }
 
     private static searchGenius = async (artist: string, title: string) => {
         try {
-            const client = this.getGeniusClient()
-            const songs = await client.songs.search(title + artist)
-            if (songs.length > 3) songs.splice(3, songs.length - 3)
-            return songs.map((song: any) => LyricSearch.convertGenuisToResult(song, title + artist))
+            const query = artist ? `${title} ${artist}` : title
+            const text = await this.fetchGenius(`https://genius.com/api/search/multi?per_page=5&q=${encodeURIComponent(query)}`)
+            const json = JSON.parse(text)
+            const section = json?.response?.sections?.find((s: any) => s.type === "song")
+            const hits = (section?.hits || []).slice(0, 3)
+            return hits.map((hit: any) => {
+                const song = hit.result
+                const key = String(song.id)
+                if (song.url) this.geniusUrls.set(key, song.url)
+                return { source: "Genius", key, artist: song.primary_artist?.name || "", title: song.title || "", originalQuery: query } as LyricSearchResult
+            })
         } catch (err) {
             console.error(err)
             return []
         }
     }
 
-    // Would greatly prefer to just load via url or id, but the api fails often with these methods (malformed json)
     private static getGenius = async (song: LyricSearchResult) => {
         try {
-            const client = this.getGeniusClient()
-            const searchedSongs = await client.songs.search(song.originalQuery || "")
-            let result = ""
-            for (const searchedSong of searchedSongs) {
-                if (searchedSong.id.toString() === song.key) {
-                    result = await searchedSong.lyrics()
-                    // remove extra song info
-                    result = result.replace(/^[\s\S]*?\d*\s*Contributors[\s\S]*?(?:Lyrics[\s\S]*?Read More|Lyrics)/, "").trim()
-                    break
-                }
+            let url = this.geniusUrls.get(song.key)
+            if (!url) {
+                await this.searchGenius("", song.originalQuery || `${song.title} ${song.artist}`.trim())
+                url = this.geniusUrls.get(song.key)
             }
-            return result
+            if (!url) return ""
+
+            const html = await this.fetchGenius(url)
+            const raw = this.matchBalancedDivs(html, 'data-lyrics-container="true"')
+                .map(({ inner }) => this.matchBalancedDivs(inner, 'data-exclude-from-selection="true"').reduce((s, m) => s.replace(m.full, ""), inner))
+                .join("\n")
+            return raw
+                .replace(/<br\s*\/?>/gi, "\n")
+                .replace(/<[^>]+>/g, "")
+                .replace(/&amp;/g, "&")
+                .replace(/&lt;/g, "<")
+                .replace(/&gt;/g, ">")
+                .replace(/&quot;/g, '"')
+                .replace(/&#x27;|&#39;/g, "'")
+                .replace(/^[\s\S]*(?:\d*\s*Contributors?|Read More|Lyrics)\s*/i, "")
+                .trim()
         } catch (err) {
             console.error(err)
             return ""
         }
     }
 
-    private static convertGenuisToResult = (geniusResult: any, originalQuery: string) => {
-        return {
-            source: "Genius",
-            key: geniusResult.id.toString(),
-            artist: geniusResult.artist.name,
-            title: geniusResult.title,
-            originalQuery
-        } as LyricSearchResult
+    private static matchBalancedDivs(html: string, attr: string): { full: string; inner: string }[] {
+        const results: { full: string; inner: string }[] = []
+        const openRe = new RegExp(`<div\\b[^>]*${attr}[^>]*>`, "gi")
+        const tagRe = /<\/?div\b[^>]*>/gi
+        let m: RegExpExecArray | null
+        while ((m = openRe.exec(html))) {
+            const innerStart = m.index + m[0].length
+            tagRe.lastIndex = innerStart
+            let depth = 1
+            let tag: RegExpExecArray | null
+            while ((tag = tagRe.exec(html))) {
+                depth += tag[0].startsWith("</") ? -1 : 1
+                if (depth === 0) {
+                    results.push({ full: html.slice(m.index, tag.index + 6), inner: html.slice(innerStart, tag.index) })
+                    break
+                }
+            }
+        }
+        return results
     }
 
     // HYMNARY
     private static searchHymnary = async (title: string) => {
         try {
             const url = `https://hymnary.org/search?qu=%20tuneTitle%3A${encodeURIComponent(title)}%20media%3Atext%20in%3Atexts&export=csv`
-            const response = await axios.get(url, { timeout: 10000 })
+            const response = await fetchRequest(url, { timeout: 10000 })
             const csv = await response.data
             if (typeof csv !== "string") return []
             const songs = LyricSearch.csvToArray(csv, ",")
@@ -93,7 +121,7 @@ export class LyricSearch {
     private static getHymnary = async (song: LyricSearchResult) => {
         try {
             const url = `https://hymnary.org/text/${song.key}`
-            const response = await axios.get(url, { timeout: 10000 })
+            const response = await fetchRequest(url, { timeout: 10000 })
             const html = await response.data
             if (typeof html !== "string") return ""
             return this.getLyricFromHtml(html, /<div property=['"]text['"]>([\s\S]*?)<\/div>/g)
@@ -117,7 +145,7 @@ export class LyricSearch {
     private static searchLetras = async (title: string) => {
         try {
             const url = `https://solr.sscdn.co/letras/m1/?q=${encodeURIComponent(title)}`
-            const response = await axios.get(url, { timeout: 10000 })
+            const response = await fetchRequest(url, { timeout: 10000 })
             const data = response.data
             if (typeof data !== "string") return []
             const json = JSON.parse(data.replace("LetrasSug(", "").slice(0, -2))
@@ -142,8 +170,7 @@ export class LyricSearch {
     private static getLetras = async (song: LyricSearchResult) => {
         try {
             const url = `https://www.letras.mus.br/${song.key}`
-            const response = await axios.get(url, { timeout: 10000 })
-            const html = await response.data
+            const html = await LyricSearch.ugFetch(url)
             if (typeof html !== "string") return ""
             return this.getLyricFromHtml(html, /<div class=\"lyric-original\">([\s\S]*?)<\/div>/g)
         } catch (err) {
@@ -179,21 +206,26 @@ export class LyricSearch {
     // ULTIMATE GUITAR
     private static ugHeaders = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
     }
 
     private static parseUGStore = (html: string) => {
         const match = html.match(/class=['"]js-store['"][^>]*data-content=['"]([^'"]+)['"]/)
         if (!match) return null
         try {
-            return JSON.parse(match[1].replace(/&quot;/g, '"').replace(/&#039;/g, "'").replace(/&amp;/g, "&"))
+            return JSON.parse(
+                match[1]
+                    .replace(/&quot;/g, '"')
+                    .replace(/&#039;/g, "'")
+                    .replace(/&amp;/g, "&")
+            )
         } catch {
             return null
         }
     }
 
     private static ugFetch = async (url: string) => {
-        const response = await net.fetch(url, { headers: LyricSearch.ugHeaders })
+        const response = await net.fetch(url, { headers: LyricSearch.ugHeaders, signal: AbortSignal.timeout(15_000) })
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
         return response.text()
     }
@@ -257,7 +289,7 @@ export class LyricSearch {
             rdquo: '"',
             hellip: "...",
             ndash: "-",
-            mdash: "-",
+            mdash: "-"
         }
 
         return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);?/gi, (_, entity: string) => {

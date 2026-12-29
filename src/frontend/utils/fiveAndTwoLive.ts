@@ -36,7 +36,7 @@ export function startFiveAndTwoLive() {
 /** The leader moved the 5and2 cursor: select that item when its project is open. */
 export function followFiveAndTwoCursor({ projectId, itemId, occurrence }: ToMainSendPayloads[ToMain.FIVEANDTWO_CURSOR]) {
     if (get(activeProject) !== projectId) return
-    const indexes = (get(projects)[projectId]?.shows || []).flatMap((item, i) => (item.id === itemId ? [i] : []))
+    const indexes = (get(projects)[projectId]?.shows || []).flatMap((item, i) => (item.id === itemId || item.providerItemId === itemId ? [i] : []))
     const index = indexes[occurrence]
     if (index === undefined || get(activeShow)?.index === index) return
     selectProjectShow(index)

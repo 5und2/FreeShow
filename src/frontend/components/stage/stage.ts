@@ -52,6 +52,8 @@ export function addStageItem(itemType: string, options: any = {}, textValue = ""
             const slideTextItems = existingItems.filter((i: any) => i.type === "slide_text")
             item.slideOffset = slideTextItems.length
             item.style += "font-size: 800px;"
+        } else if (itemType === "chat") {
+            item.chat = { name: "Stage" }
         }
 
         a[stageId].items[itemId] = item
@@ -140,7 +142,6 @@ export function stageItemToItem(item: StageItem) {
 
     // type, align, auto, src, timer, clock, tracker, variable, etc.
     if (item.chords) newItem.chords = typeof item.chords === "boolean" ? { enabled: item.chords, ...((item as any).chordsData || {}) } : item.chords
-    // if (item.clock) newItem.clock = { seconds: true, ...item.clock }
 
     return { ...item, ...newItem } as Item
 }

@@ -2,12 +2,12 @@ import { get } from "svelte/store"
 import { OUTPUT } from "../../../../types/Channels"
 import { Main } from "../../../../types/IPC/Main"
 import { AudioAnalyser } from "../../../audio/audioAnalyser"
-import { AudioRoutingManager } from "../../../audio/routing/audioRoutingManager"
 import { sendMain } from "../../../IPC/main"
-import { activeRecording, audioRouting, currentRecordingStream, outputs, special } from "../../../stores"
+import { activeRecording, currentRecordingStream, outputs, rtmpStatus, special } from "../../../stores"
 import { newToast } from "../../../utils/common"
 import { send } from "../../../utils/request"
-import { getOutputResolution } from "../../helpers/output"
+import { checkFFmpeg } from "../../helpers/output"
+import { formatToFileName } from "../../helpers/show"
 
 let mediaRecorder: MediaRecorder | null = null
 let recordedChunks: Blob[] = []
@@ -15,11 +15,56 @@ let activeCleanup: (() => void) | null = null
 let activeLabel = ""
 let stopResolver: (() => void) | null = null
 
-type FrameCallback = (buffer: ArrayBuffer | Uint8Array, size: { width: number; height: number }) => void
-const frameListeners: { [outputId: string]: FrameCallback } = {}
+// Output recordings encoded in capture worker (keyed by outputId)
+const outputRecordings = new Map<string, { outputId: string; label: string; part: number; paused: boolean; startedAt: number; live?: boolean }>()
 
-export function handleRecorderFrame(outputId: string, buffer: ArrayBuffer | Uint8Array, size: { width: number; height: number }) {
-    frameListeners[outputId]?.(buffer, size)
+// the recording timer starts when the file actually begins (first keyframe written), not when requested
+rtmpStatus.subscribe((status) => {
+    let changed = false
+    outputRecordings.forEach((rec, outputId) => {
+        const live = status[outputId]?.recording?.state === "live"
+        if (live && !rec.live && rec.part === 1) {
+            rec.startedAt = Date.now()
+            changed = true
+        }
+        rec.live = live
+    })
+    if (changed) updateActiveRecordingStore()
+})
+
+function recordOutput(rec: { outputId: string; label: string; part: number; paused: boolean }, state: boolean) {
+    const { outputId, label, part } = rec
+    const name = getRecordingFileName(part > 1 ? `${label}_part${part}` : label, "mp4")
+    send(OUTPUT, ["RECORD_OUTPUT"], { id: outputId, state, name, path: get(special)?.audioRecordingsPath })
+    send(OUTPUT, ["CAPTURE"], { id: outputId, captures: { recorder: state } })
+}
+
+function updateActiveRecordingStore() {
+    if (!outputRecordings.size && !mediaRecorder) {
+        activeRecording.set(null)
+        return
+    }
+
+    const outputsObj: Record<string, any> = {}
+    let first: any = null
+
+    outputRecordings.forEach((rec, outId) => {
+        const item = { outputId: outId, isOutput: true, type: "output", startedAt: rec.startedAt }
+        outputsObj[outId] = item
+        if (!first) first = item
+    })
+
+    if (first) {
+        activeRecording.set({ ...first, outputs: outputsObj, count: outputRecordings.size })
+    }
+}
+
+export function isOutputRecording(outputId?: string): boolean {
+    const active = get(activeRecording)
+    if (outputId) {
+        return !!active?.outputs?.[outputId] || outputRecordings.has(outputId)
+    }
+    return !!active?.isOutput || outputRecordings.size > 0
 }
 
 const getMimeType = () => (typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported("video/webm; codecs=vp9,opus") ? "video/webm; codecs=vp9,opus" : "video/webm")
@@ -29,30 +74,68 @@ export function createMediaRecorder(stream: MediaStream, options?: { onCleanup?:
     activeLabel = options?.label || ""
     recordedChunks = []
 
+    updateActiveRecordingStore()
     newToast("toast.recording_started")
+
     mediaRecorder = new MediaRecorder(stream, { mimeType: getMimeType() })
-    mediaRecorder.ondataavailable = (e) => {
-        if (e.data && e.data.size > 0) {
-            recordedChunks.push(e.data)
-        }
-    }
+    mediaRecorder.ondataavailable = (e) => e.data?.size && recordedChunks.push(e.data)
     mediaRecorder.onstop = handleStop
     mediaRecorder.start(1000)
 }
 
-export const mediaRecorderIsPaused = () => !mediaRecorder || mediaRecorder.state === "paused"
+export function mediaRecorderIsPaused(outputId?: string): boolean {
+    const rec = outputId ? outputRecordings.get(outputId) : outputRecordings.values().next().value
+    return rec ? rec.paused : !mediaRecorder || mediaRecorder.state === "paused"
+}
 
-export function toggleMediaRecorder(): boolean {
+export function toggleMediaRecorder(outputId?: string): boolean {
+    const rec = outputId ? outputRecordings.get(outputId) : outputRecordings.values().next().value
+    if (rec) {
+        rec.paused = !rec.paused
+        if (!rec.paused) rec.part++
+        recordOutput(rec, !rec.paused)
+        return rec.paused
+    }
     if (!mediaRecorder) return false
     if (mediaRecorder.state === "paused") {
         mediaRecorder.resume()
         return false
     }
-    mediaRecorder.pause()
-    return true
+    if (mediaRecorder.state === "recording") {
+        mediaRecorder.pause()
+        return true
+    }
+    return false
 }
 
-export function stopMediaRecorder(): Promise<void> {
+export function stopOutputRecording(outputId: string): void {
+    const rec = outputRecordings.get(outputId)
+    if (!rec) return
+
+    if (!rec.paused) recordOutput(rec, false)
+    outputRecordings.delete(outputId)
+    if (!outputRecordings.size) AudioAnalyser.recorderDeactivate()
+
+    newToast("toast.recording_stopped")
+    updateActiveRecordingStore()
+}
+
+export function stopMediaRecorder(outputId?: string): Promise<void> {
+    if (outputId && outputRecordings.has(outputId)) {
+        stopOutputRecording(outputId)
+        return Promise.resolve()
+    }
+
+    if (outputRecordings.size) {
+        outputRecordings.forEach((rec) => !rec.paused && recordOutput(rec, false))
+        outputRecordings.clear()
+        AudioAnalyser.recorderDeactivate()
+        newToast("toast.recording_stopped")
+        currentRecordingStream.set(null)
+        activeRecording.set(null)
+        return Promise.resolve()
+    }
+
     if (!get(activeRecording) || !mediaRecorder) {
         activeCleanup?.()
         activeCleanup = null
@@ -63,17 +146,17 @@ export function stopMediaRecorder(): Promise<void> {
 
     return new Promise((resolve) => {
         stopResolver = resolve
-        if (mediaRecorder && mediaRecorder.state !== "inactive") {
-            mediaRecorder.stop()
-        } else {
-            handleStop()
-        }
+        if (mediaRecorder && mediaRecorder.state !== "inactive") mediaRecorder.stop()
+        else handleStop()
     })
 }
 
 export function getRecordingFileName(label = "", extension = "webm"): string {
-    const formattedLabel = label ? `${label.replace(/[\\/:*?"<>|]/g, "_")}_` : ""
-    const timestamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)
+    const cleanLabel = formatToFileName(label)
+    const formattedLabel = cleanLabel ? `${cleanLabel}_` : ""
+    const now = new Date()
+    const pad = (n: number) => String(n).padStart(2, "0")
+    const timestamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`
     return `FreeShow_${formattedLabel}${timestamp}.${extension}`
 }
 
@@ -100,101 +183,13 @@ async function handleStop() {
     stopResolver = null
 }
 
-function getOutputVideoStream(outputId: string): { stream: MediaStream; cleanup: () => void } {
-    const canvas = document.createElement("canvas")
-    const res = getOutputResolution(outputId, get(outputs), true) || { width: 1920, height: 1080 }
-    canvas.width = res.width || 1920
-    canvas.height = res.height || 1080
-    const ctx = canvas.getContext("2d")
-
-    if (ctx) {
-        ctx.fillStyle = "#000000"
-        ctx.fillRect(0, 0, canvas.width, canvas.height)
-    }
-
-    let active = true
-    let lastImageData: ImageData | null = null
-
-    // Register frame listener
-    frameListeners[outputId] = (buffer, size) => {
-        if (!active || !ctx) return
-        try {
-            if (canvas.width !== size.width || canvas.height !== size.height) {
-                canvas.width = size.width
-                canvas.height = size.height
-            }
-            const arr = new Uint8ClampedArray(buffer)
-            const imageData = new ImageData(arr, size.width, size.height)
-            ctx.putImageData(imageData, 0, 0)
-            lastImageData = imageData
-        } catch (err) {
-            console.error("Recorder frame error:", err)
-        }
-    }
-
-    // Start capture in Electron
-    send(OUTPUT, ["CAPTURE"], { id: outputId, captures: { recorder: true } })
-
-    // Redraw keepalive interval so MediaRecorder receives frames smoothly even on static slides
-    const keepalive = setInterval(() => {
-        if (!active || !ctx) return
-        if (lastImageData) {
-            ctx.putImageData(lastImageData, 0, 0)
-        }
-    }, 100)
-
-    const stream = canvas.captureStream(30)
-    return {
-        stream,
-        cleanup: () => {
-            active = false
-            clearInterval(keepalive)
-            delete frameListeners[outputId]
-            send(OUTPUT, ["CAPTURE"], { id: outputId, captures: { recorder: false } })
-            stream.getTracks().forEach((t) => t.stop())
-        }
-    }
-}
-
-function getOutputAudioStream(outputId: string): { stream: MediaStream; cleanup: () => void } {
-    const audioCtx = AudioAnalyser.getAudioContext()
-    if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {})
-    const audioDest = audioCtx.createMediaStreamDestination()
-
-    const conns = get(audioRouting)?.connections || []
-    const channels = get(audioRouting)?.channels || []
-
-    const networkChannels = conns.filter((c) => c.to === `network_sub_${outputId}`).map((c) => c.from)
-    const outputChannelId = `channel_${outputId}`
-    if (networkChannels.length === 0 && channels.some((c) => c.id === outputChannelId)) {
-        networkChannels.push(outputChannelId)
-    }
-
-    const targetChannels = networkChannels.length > 0 ? networkChannels : ["main"]
-    targetChannels.forEach((chId) => AudioRoutingManager.getInstance().registerChannelRecorder(chId, audioDest))
-
-    const netNode = networkChannels.length > 0 ? AudioAnalyser.getOrCreateDestinationNode(outputId) : null
-    if (netNode) {
-        try { netNode.connect(audioDest) } catch {}
-    }
-
-    return {
-        stream: audioDest.stream,
-        cleanup: () => {
-            audioDest.stream.getTracks().forEach((t) => t.stop())
-            if (netNode) {
-                try { netNode.disconnect(audioDest) } catch {}
-            }
-            targetChannels.forEach((chId) => AudioRoutingManager.getInstance().unregisterChannelRecorder(chId, audioDest))
-        }
-    }
-}
-
 export async function startOutputRecording(outputId: string): Promise<void> {
-    if (get(activeRecording)) {
-        await stopMediaRecorder()
+    if (outputRecordings.has(outputId)) {
+        stopOutputRecording(outputId)
         return
     }
+
+    if (!(await checkFFmpeg())) return
 
     const output = get(outputs)[outputId]
     if (!output) {
@@ -202,22 +197,12 @@ export async function startOutputRecording(outputId: string): Promise<void> {
         return
     }
 
-    const video = getOutputVideoStream(outputId)
-    if (!video.stream.getVideoTracks().length) {
-        newToast("toast.error_media")
-        video.cleanup()
-        return
-    }
+    const rec = { outputId, label: output.name || "Output", part: 1, paused: false, startedAt: Date.now() }
+    outputRecordings.set(outputId, rec)
+    recordOutput(rec, true)
+    currentRecordingStream.set(null)
+    updateActiveRecordingStore()
 
-    const audio = getOutputAudioStream(outputId)
-    const onCleanup = () => {
-        video.cleanup()
-        audio.cleanup()
-    }
-
-    const combinedStream = new MediaStream([...video.stream.getVideoTracks(), ...audio.stream.getAudioTracks()])
-    currentRecordingStream.set(combinedStream)
-    activeRecording.set({ outputId, isOutput: true, type: "output" })
-
-    createMediaRecorder(combinedStream, { onCleanup, label: output.name || "Output" })
+    AudioAnalyser.recorderActivate()
+    newToast("toast.recording_started")
 }

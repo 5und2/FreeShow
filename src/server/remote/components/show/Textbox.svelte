@@ -1,11 +1,16 @@
 <script lang="ts">
     import type { Item } from "../../../../types/Show"
-    import autosize, { type AutosizeTypes } from "../../../common/util/autosize"
-    import { createVirtualBreaks } from "../../../common/util/show"
+    import autosize, { getAutoSizeOptions, type AutosizeTypes } from "../../../common/util/autosize"
+    import { formatTextLines } from "../../../common/util/show"
     import { getStyles } from "../../../common/util/style"
+    import { send } from "../../util/socket"
     import { mediaCache } from "../../util/stores"
 
     export let item: Item
+
+    $: if (item?.type === "media" && item.src && !$mediaCache[item.src]) {
+        send("API:get_thumbnail", { path: item.src })
+    }
 
     $: lineGap = item?.specialStyle?.lineGap
     $: lineRadius = item?.specialStyle?.lineRadius || 0
@@ -37,27 +42,24 @@
         previousItem = newItem
 
         let type = (item?.textFit || "shrinkToFit") as AutosizeTypes
+        const isTextboxItem = (item.type || "text") === "text"
 
-        let defaultFontSize
-        let maxFontSize
-
-        if ((item.type || "text") === "text" && !item.auto) {
+        if (isTextboxItem && (item.textFit || "none") === "none") {
             fontSize = 0
             return
         }
 
         const textArray = Array.isArray(item?.lines?.[0]?.text) ? item.lines[0].text : []
         const itemText = textArray.filter((a) => !a.customType?.includes("disableTemplate")) || []
-        let itemFontSize = Number(getStyles(itemText[0]?.style, true)?.["font-size"] || "") || 100
+        let itemFontSize = getStyles(itemText[0]?.style, true)?.["font-size"]
 
-        defaultFontSize = itemFontSize
-        if (type === "growToFit") maxFontSize = itemFontSize
+        const { defaultFontSize, maxFontSize } = getAutoSizeOptions(type, itemFontSize, isTextboxItem)
 
         let elem = itemElem
         if (!elem) return
 
         let textQuery = ""
-        if ((item.type || "text") === "text") {
+        if (isTextboxItem) {
             elem = elem.querySelector(".align")
             textQuery = ".lines .break span"
         } else {
@@ -79,10 +81,13 @@
     {#if item.lines}
         <div class="align" style={item.align}>
             <div class="lines" style={lineStyleBox}>
-                {#each createVirtualBreaks(item.lines) as line}
+                {#each formatTextLines(item.lines) as line}
                     <div class="break" style="{lineStyle}{line.align}">
                         {#each line.text || [] as text}
-                            <span style="{text.style};{fontSize ? `font-size: ${fontSize}px;` : ''}">{@html text.value?.replaceAll("\n", "<br>") || "<br>"}</span>
+                            <!-- remove font size it it's 0 -->
+                            {@const textStyle = text.style?.replace(/font-size:\s*0(?:px)?;?/gi, "") || ""}
+
+                            <span style="{textStyle};{fontSize ? `font-size: ${fontSize}px;` : ''}">{@html text.value?.replaceAll("\n", "<br>") || "<br>"}</span>
                         {/each}
                     </div>
                 {/each}
