@@ -29,6 +29,7 @@ export enum ToMain {
     PROVIDER_CONNECT = "PROVIDER_CONNECT",
     PROVIDER_PROJECTS = "PROVIDER_PROJECTS",
     FIVEANDTWO_CURSOR = "FIVEANDTWO_CURSOR",
+    FIVEANDTWO_OPEN_PROJECT = "FIVEANDTWO_OPEN_PROJECT",
     WEBSOCKET = "WEBSOCKET",
     AUDIO_METADATA = "AUDIO_METADATA",
     GET_DYNAMIC_VALUES = "GET_DYNAMIC_VALUES",
@@ -67,6 +68,7 @@ export interface ToMainSendPayloads {
     [ToMain.PROVIDER_CONNECT]: { providerId: ContentProviderId; success: boolean; isFirstConnection?: boolean }
     [ToMain.PROVIDER_PROJECTS]: { providerId: ContentProviderId; categoryName: string; shows: any; projects: any; pcoPlans?: { planId: string; serviceTypeId: string; name: string; date: string; updatedAt?: string; itemsCount?: number }[]; keepExistingShows?: boolean }
     [ToMain.FIVEANDTWO_CURSOR]: { projectId: string; itemId: string; occurrence: number }
+    [ToMain.FIVEANDTWO_OPEN_PROJECT]: { projectId: string }
     [ToMain.WEBSOCKET]: "connected"
     [ToMain.AUDIO_METADATA]: { filePath: string; metadata: ICommonTagsResult }
     [ToMain.GET_DYNAMIC_VALUES]: string[]

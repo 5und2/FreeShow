@@ -72,7 +72,19 @@
                     "title": "Predigt",
                     "startsAt": "2026-10-18T08:14:00.000Z",
                     "endsAt": "2026-10-18T08:44:00.000Z",
-                    "durationMinutes": 30
+                    "durationMinutes": 30,
+                    "attachments": [
+                        {
+                            "id": "00000000-0000-4000-8000-00000000f001",
+                            "assetId": "00000000-0000-4000-8000-00000000d001",
+                            "title": "Predigtfolien",
+                            "filename": "predigt.pdf",
+                            "kind": "document",
+                            "mimeType": "application/pdf",
+                            "sizeBytes": 1024,
+                            "url": "/api/presentation/v1/assets/00000000-0000-4000-8000-00000000d001"
+                        }
+                    ]
                 }
             ]
         }

@@ -1,11 +1,19 @@
 // import { Notification, app } from "electron"
 import { autoUpdater } from "electron-updater"
+import fs from "fs"
+import path from "path"
 import { isProd } from ".."
 
 // let notification: Notification | null
 
 export default async function checkForUpdates() {
     if (!isProd) return
+
+    const updateConfigPath = path.join(process.resourcesPath || "", "app-update.yml")
+    if (!fs.existsSync(updateConfigPath)) {
+        console.info("Auto-update skipped: app-update.yml not found")
+        return
+    }
 
     try {
         await autoUpdater.checkForUpdatesAndNotify()

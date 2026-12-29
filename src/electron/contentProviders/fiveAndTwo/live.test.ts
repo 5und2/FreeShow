@@ -11,6 +11,7 @@ const store = vi.hoisted(() => ({ access: null as any }))
 vi.mock("../../IPC/main", () => ({ sendToMain: vi.fn() }))
 vi.mock("../../IPC/responsesMain", () => ({ openURL: vi.fn() }))
 vi.mock("../../utils/requests", () => ({ httpsRequest: vi.fn() }))
+vi.mock("../../utils/files", () => ({ getDataFolderPath: () => "/tmp/freeshow-5and2-live-test" }))
 vi.mock("../../data/contentProviders", () => ({
     getContentProviderAccess: () => store.access,
     setContentProviderAccess: (_provider: string, _scope: string, data: any) => (store.access = data)

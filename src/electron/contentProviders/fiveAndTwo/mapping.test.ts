@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import example from "./__fixtures__/plans-v1.example.json"
-import { chordsOf, cursorTargetOf, plansToProjects, slideRefOf } from "./mapping"
-import { parsePlansDocument, type PlansDocument } from "./wire"
+import { attachmentProjectType, chordsOf, cursorTargetOf, plansToProjects, slideRefOf } from "./mapping"
+import { parsePlansDocument, type PlansDocument, type WireAgendaAttachment } from "./wire"
 
 // The fixture is 5and2's own contract example (5und2/5and2app libs/modules/presentation/src/__fixtures__).
 const plans = parsePlansDocument(example) as PlansDocument
@@ -93,5 +93,74 @@ describe("5and2 plans to FreeShow projects", () => {
 
     it("refreshes one event without the songs of others", () => {
         expect(plansToProjects(plans, "00000000-0000-4000-8000-00000000ffff")).toEqual({ shows: [], projects: [] })
+    })
+
+    it("maps supported attachment types after their parent row and skips unsupported documents", () => {
+        const make = (overrides: Partial<WireAgendaAttachment>): WireAgendaAttachment => ({
+            id: "att-1",
+            assetId: "asset-1",
+            title: "Attachment",
+            filename: "file.bin",
+            kind: "document",
+            mimeType: "application/octet-stream",
+            sizeBytes: 10,
+            url: "/api/presentation/v1/assets/asset-1",
+            ...overrides
+        })
+
+        expect(attachmentProjectType(make({ kind: "image", mimeType: "image/png", filename: "bg.png" }))).toBe("image")
+        expect(attachmentProjectType(make({ kind: "video", mimeType: "video/mp4", filename: "clip.mp4" }))).toBe("video")
+        expect(attachmentProjectType(make({ kind: "audio", mimeType: "audio/mpeg", filename: "intro.mp3" }))).toBe("audio")
+        expect(attachmentProjectType(make({ kind: "document", mimeType: "application/pdf", filename: "slides.pdf" }))).toBe("pdf")
+        expect(attachmentProjectType(make({ kind: "document", mimeType: "application/octet-stream", filename: "slides.PDF" }))).toBe("pdf")
+        expect(attachmentProjectType(make({ kind: "document", mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation", filename: "deck.bin" }))).toBe("ppt")
+        expect(attachmentProjectType(make({ kind: "document", mimeType: "application/octet-stream", filename: "deck.ppt" }))).toBe("ppt")
+        expect(attachmentProjectType(make({ kind: "document", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", filename: "notes.docx" }))).toBeNull()
+
+        const enriched: PlansDocument = {
+            ...plans,
+            events: [
+                {
+                    ...plans.events[0],
+                    agenda: plans.events[0].agenda.map((row) =>
+                        row.id === "00000000-0000-4000-8000-00000000a006"
+                            ? {
+                                  ...row,
+                                  attachments: [
+                                      make({ id: "att-pdf", assetId: "asset-pdf", title: "Predigtfolien", filename: "predigt.pdf", kind: "document", mimeType: "application/pdf" }),
+                                      make({ id: "att-docx", assetId: "asset-docx", title: "Notizen", filename: "notes.docx", kind: "document", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }),
+                                      make({ id: "att-img", assetId: "asset-img", title: "Titelbild", filename: "cover.png", kind: "image", mimeType: "image/png" }),
+                                      make({ id: "att-missing", assetId: "asset-missing", title: "Fehlend", filename: "missing.mp4", kind: "video", mimeType: "video/mp4" })
+                                  ]
+                              }
+                            : row
+                    )
+                }
+            ]
+        }
+
+        const mediaPaths = new Map([
+            ["asset-pdf", "/cache/asset-pdf_predigt.pdf"],
+            ["asset-docx", "/cache/asset-docx_notes.docx"],
+            ["asset-img", "/cache/asset-img_cover.png"]
+        ])
+
+        const { projects } = plansToProjects(enriched, undefined, mediaPaths)
+        expect(projects[0].items.slice(5)).toEqual([
+            { type: "section", id: "00000000-0000-4000-8000-00000000a006", name: "Predigt", scheduleLength: 1800 },
+            { type: "pdf", id: "/cache/asset-pdf_predigt.pdf", name: "Predigtfolien", scheduleLength: 0, providerItemId: "00000000-0000-4000-8000-00000000a006_att-pdf" },
+            { type: "image", id: "/cache/asset-img_cover.png", name: "Titelbild", scheduleLength: 0, providerItemId: "00000000-0000-4000-8000-00000000a006_att-img" }
+        ])
+
+        // Fixture attachment also maps cleanly when present in mediaPaths
+        const fixturePaths = new Map([["00000000-0000-4000-8000-00000000d001", "/cache/predigt.pdf"]])
+        const fromFixture = plansToProjects(plans, undefined, fixturePaths).projects[0].items
+        expect(fromFixture[fromFixture.length - 1]).toEqual({
+            type: "pdf",
+            id: "/cache/predigt.pdf",
+            name: "Predigtfolien",
+            scheduleLength: 0,
+            providerItemId: "00000000-0000-4000-8000-00000000a006_00000000-0000-4000-8000-00000000f001"
+        })
     })
 })
