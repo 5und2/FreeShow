@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { actions, activePage, activePopup, activeShow, activeTimers, contextActive, groups, guideActive, outLocked, outputs, overlayTimers, playingAudio, playingMetronome, resized, slideTimers, special } from "../../../stores"
+    import { actions, activePage, activePopup, activeShow, activeTimers, contextActive, groups, guideActive, isOptimizedMode, outLocked, outputs, overlayTimers, playingAudio, playingMetronome, resized, slideTimers, special } from "../../../stores"
     import { DEFAULT_WIDTH, isDarkTheme } from "../../../utils/common"
     import { formatSearch } from "../../../utils/search"
     import { getNormalizedKey, previewCtrlShortcuts, previewShortcuts } from "../../../utils/shortcuts"
@@ -23,6 +23,7 @@
     import Show from "../tools/Show.svelte"
     import TimerControls from "../tools/TimerControls.svelte"
     import ClearButtons from "./ClearButtons.svelte"
+    import IcecastStatus from "./IcecastStatus.svelte"
     import MultiOutputs from "./MultiOutputs.svelte"
     import SpotifyController from "./SpotifyController.svelte"
 
@@ -244,7 +245,7 @@
     // $: if ($activePage === "draw") enablePreview = false
 
     const light = !isDarkTheme()
-    $: isOptimized = $special.optimizedMode
+    $: isOptimized = $isOptimizedMode
     $: isSplitted = $resized.rightPanel > DEFAULT_WIDTH * 1.8
 </script>
 
@@ -274,7 +275,7 @@
     {/if}
 
     {#if $activePage === "show"}
-        <div class="section" style="margin-top: 2px;">
+        <div class="section clear-btns" style="margin-top: 2px;">
             <ClearButtons bind:autoChange activeClear={updatedActiveClear} on:update={(e) => (activeClear = e.detail)} />
 
             {#if updatedActiveClear === "background"}
@@ -296,6 +297,7 @@
             {/if}
         </div>
 
+        <IcecastStatus />
         <SpotifyController />
     {/if}
 </div>
@@ -305,6 +307,7 @@
         /* max-height: 50%; */
         flex: 1;
         min-width: 50%;
+        position: relative;
     }
 
     .top {
@@ -352,6 +355,12 @@
         overflow: hidden;
 
         transition: transform 0.2s ease;
+    }
+
+    .section.clear-btns {
+        position: sticky;
+        bottom: 5px;
+        z-index: 10;
     }
 
     .section.float {

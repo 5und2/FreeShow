@@ -1,11 +1,11 @@
-import { get } from "svelte/store"
+import { writable, get } from "svelte/store"
 import { uid } from "uid"
 import { gainToDb, MIN_DB } from "../../audio/dBUtils"
 import { actionHistory, actions, audioPlaylists, audioRouting, audioStreams, outputs, runningActions, scenes, shows, stageShows, styles } from "../../stores"
 import { newToast, wait } from "../../utils/common"
 import { translateText } from "../../utils/language"
 import { getShowBPM } from "../drawer/audio/metronome"
-import { getDynamicValue } from "../edit/scripts/itemHelpers"
+import { getDynamicValue, isConditionMet } from "../edit/scripts/itemHelpers"
 import { clone, keysToID } from "../helpers/array"
 import { history } from "../helpers/history"
 import { getFirstActiveOutput } from "../helpers/output"
@@ -17,8 +17,21 @@ import { API_ACTIONS } from "./api"
 import { sortByClosestMatch } from "./apiHelper"
 import { convertOldMidiToNewAction } from "./midi"
 
+export const actionTimeouts = writable(0)
+const activeActionWaiters = new Set<() => void>()
+
+export function stopAllActionTimeouts() {
+    activeActionWaiters.forEach((cancel) => cancel())
+    activeActionWaiters.clear()
+    actionTimeouts.set(0)
+    runningActions.set([])
+}
+
 export function runActionId(id: string, source = "action") {
-    runAction(get(actions)[id], { source })
+    const action = get(actions)[id]
+    if (!action) return
+
+    runAction({ ...action, id }, { source })
 }
 
 export function runActionByName(name: string, source = "action") {
@@ -30,7 +43,7 @@ export function runActionByName(name: string, source = "action") {
 
 const MAX_ACTION_HISTORY_ENTRIES = 200
 const loopPrevention = { actionId: "", count: 0, timeout: null as NodeJS.Timeout | null }
-export async function runAction(action, { midiIndex = -1, slideIndex = -1, source = "action" } = {}, isCategoryAction = false) {
+export async function runAction(action, { midiIndex = -1, slideIndex = -1, outputIds = [] as string[], source = "action" } = {}, isCategoryAction = false) {
     // console.log(action)
     if (!action) return
     action = convertOldMidiToNewAction(action)
@@ -53,11 +66,14 @@ export async function runAction(action, { midiIndex = -1, slideIndex = -1, sourc
     }
 
     const actionValues = action.actionValues || {}
+    const actionConditions = action.conditions || {}
 
     // set to active
     runningActions.set([...get(runningActions), action.id])
 
+    let stopped = false
     for (const actionId of actionTriggers) {
+        if (stopped) break
         await runTrigger(actionId)
     }
 
@@ -72,13 +88,29 @@ export async function runAction(action, { midiIndex = -1, slideIndex = -1, sourc
     }, 20)
 
     async function runTrigger(actionId: string) {
+        const condition = actionConditions[actionId]
+        if (condition && !isConditionMet(condition, "", "default", null, true)) return
+
         let triggerData = actionValues[actionId] || {}
         if (midiIndex > -1) triggerData = { ...triggerData, index: midiIndex }
 
         actionId = getActionTriggerId(actionId)
 
         if (actionId === "wait") {
-            await wait((triggerData.number || 0) * 1000)
+            await new Promise<void>((resolve) => {
+                let timeoutId: NodeJS.Timeout | null = null
+                const finish = (cancelled = false) => {
+                    if (timeoutId) clearTimeout(timeoutId)
+                    if (cancelled) stopped = true
+                    activeActionWaiters.delete(cancel)
+                    actionTimeouts.set(activeActionWaiters.size)
+                    resolve()
+                }
+                const cancel = () => finish(true)
+                timeoutId = setTimeout(finish, (triggerData.number || 0) * 1000)
+                activeActionWaiters.add(cancel)
+                actionTimeouts.set(activeActionWaiters.size)
+            })
             return
         }
 
@@ -88,14 +120,15 @@ export async function runAction(action, { midiIndex = -1, slideIndex = -1, sourc
         }
 
         if (actionId === "start_slide_timers" && slideIndex > -1) {
-            const outputRef = getFirstActiveOutput()?.out?.slide
+            const outputRef = outputIds.map((id) => get(outputs)[id]?.out?.slide).find(Boolean) || getFirstActiveOutput()?.out?.slide
             const showId = outputRef?.id || "active"
             const layoutRef = _show(showId)
                 .layouts(outputRef?.layout ? [outputRef.layout] : "active")
                 .ref()[0]
             if (layoutRef) {
+                const slideId = layoutRef[slideIndex]?.id || ""
                 const overlayIds = layoutRef[slideIndex]?.data?.overlays || []
-                triggerData = { overlayIds }
+                triggerData = { showId, slideId, overlayIds }
             }
         } else if (actionId === "send_midi" && triggerData.midi) triggerData = triggerData.midi
 
@@ -104,7 +137,7 @@ export async function runAction(action, { midiIndex = -1, slideIndex = -1, sourc
             await wait(10)
         }
 
-        API_ACTIONS[actionId](triggerData)
+        await API_ACTIONS[actionId](triggerData, { source })
 
         // add to history
         actionHistory.update((a) => {
@@ -248,7 +281,8 @@ const namedObjects = {
     start_audio_stream: () => get(audioStreams),
     start_playlist: () => get(audioPlaylists),
     id_select_stage_layout: () => get(stageShows),
-    start_output_recording: () => get(outputs)
+    start_output_recording: () => get(outputs),
+    stop_output_recording: () => get(outputs)
 }
 export function getActionName(actionId: string, actionValue: any): string {
     if (!actionValue) return ""

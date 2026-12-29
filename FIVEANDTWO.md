@@ -103,7 +103,7 @@ The provider makes one project per event, with id `fiveandtwo_<eventId>`, in a f
 
 While a 5and2 project is the active project, FreeShow follows that event's live stream:
 
-- A `plan` frame that differs from what FreeShow last got replaces the project. Shows that FreeShow already has are kept without a question, because the text of a song version never changes.
+- A `plan` frame that differs from what FreeShow last got merges into the project with `mergeProviderProjectItems`, keeping local additions and unchanged items. Shows that FreeShow already has are kept without a question, because the text of a song version never changes.
 - A `cursor` frame from the `leader` selects that item in the project. A `clock` cursor is ignored.
 - When the output changes, FreeShow reports the slide it shows, or `null` for anything that is not a 5and2 slide.
 - An `end` frame stops the stream. `revoked` also forgets the token. A dropped stream, or no heartbeat for 60 seconds, reconnects with a back-off from 5 to 60 seconds.

@@ -68,21 +68,35 @@ export async function sendData(id: Clients, msg: ClientMessage, check = false) {
         channel = "API"
     }
 
-    let connectionId = msg.id
-    if (!connectionId) connectionId = Object.keys(get(connections)[id] || {})[0]
+    let connectionId = msg.id || ""
 
     // when a REMOTE password is set, only honor control/API messages from connections that have authenticated
     if (id === REMOTE && get(serverData)?.remote?.password) {
         const PRE_AUTH_CHANNELS = ["PASSWORD", "ACCESS"]
         if (!PRE_AUTH_CHANNELS.includes(channel)) {
-            const entered = get(connections).REMOTE?.[connectionId || ""]?.entered
-            if (!entered) return
+            const entered = connectionId ? get(connections).REMOTE?.[connectionId]?.entered : false
+            if (connectionId && !entered) return
+            if (channel === "API" && !entered) return
         }
     }
 
     if (channel === "API") {
-        if (!msg.data) msg.data = {}
+        if (id !== REMOTE && id !== STAGE) return
+
         const apiId = msg.api || ""
+
+        // don't allow certain API commands from RemoteShow
+        if (id === REMOTE) {
+            if (get(serverData)?.remote?.password && !get(connections).REMOTE?.[connectionId]?.entered) return
+            const REMOTE_BLOCKED_API = ["send_rest_command", "close"]
+            if (REMOTE_BLOCKED_API.includes(apiId) || (apiId.startsWith("delete_") && apiId !== "delete_project")) return
+        }
+
+        // only allow certain API commands from StageShow
+        const STAGE_ALLOWED_API = ["get_dynamic_value"]
+        if (id === STAGE && !STAGE_ALLOWED_API.includes(apiId)) return
+
+        if (!msg.data) msg.data = {}
         const data = await API_ACTIONS[apiId]?.(msg.data)
 
         if (apiId === "get_thumbnail") msg.data.thumbnail = data
@@ -127,11 +141,23 @@ export function timedout(id: Clients, msg: ClientMessage, run: () => void) {
     const timeID = id + (msg.id || "") + msg.channel
     if (!timeouts[timeID]) {
         timeouts[timeID] = true
-        const first: string = JSON.stringify(msg.data)
+        let first: string | undefined
+        try {
+            first = JSON.stringify(msg.data)
+        } catch {
+            first = undefined
+        }
         run()
         // TODO: msg does not change!!!
         setTimeout(() => {
-            if (JSON.stringify(msg.data) !== first) run()
+            let changed = false
+            try {
+                changed = JSON.stringify(msg.data) !== first
+            } catch {
+                changed = true
+            }
+
+            if (changed) run()
             delete timeouts[timeID]
         }, time)
     }
@@ -140,7 +166,13 @@ export function timedout(id: Clients, msg: ClientMessage, run: () => void) {
 // check previous
 const sent: any = { REMOTE: {}, STAGE: {} }
 function checkSent(id: Clients, msg: any): boolean {
-    const serialized = JSON.stringify(msg.data)
+    let serialized: string | undefined
+    try {
+        serialized = JSON.stringify(msg.data)
+    } catch {
+        return false
+    }
+
     if (sent[id][msg.channel] !== serialized) {
         sent[id][msg.channel] = serialized
         return false

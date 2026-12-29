@@ -161,7 +161,6 @@ export function keydown(e: KeyboardEvent) {
         return
     }
 
-    if (isComposing(e)) return
     if (get(guideActive)) return
 
     // clicking e.g. "Show" tab button will focus that making number tab change not work
@@ -197,7 +196,7 @@ export function keydown(e: KeyboardEvent) {
         if (isFormattingKey(e) && isEditingText()) return
 
         // use default input shortcuts on supported devices
-        const exeption = ["e", "i", "n", "o", "s", "a", "z", "Z", "y", "x"]
+        const exeption = ["e", "i", "n", "o", "s", "a", "x"]
         const passthrough = get(os).platform === "darwin" ? [...exeption, "c", "v"] : exeption
 
         const activeElem = document.activeElement
@@ -329,8 +328,13 @@ export function isFormattingKey(e: KeyboardEvent): boolean {
     return formattingKeys.includes(key)
 }
 
+// Ignore shortcut triggers while an IME is composing (e.g. Enter to confirm candidate)
+export function initImeGuards() {
+    window.addEventListener("keydown", (e) => (isComposing(e) ? e.stopImmediatePropagation() : null), true)
+}
+
 // IME candidate window check
-export function isComposing(e: KeyboardEvent): boolean {
+function isComposing(e: KeyboardEvent): boolean {
     // while keyCode is deprecated, "keyCode === 229" is an official exception
     return e.isComposing || e.keyCode === 229
 }
@@ -343,6 +347,8 @@ export const previewCtrlShortcuts = {
         if (!get(outLocked)) refreshOut()
     }
 }
+
+let lastF2Time = 0
 
 export const previewShortcuts = {
     // presenter controller keys
@@ -359,12 +365,17 @@ export const previewShortcuts = {
         clearBackground()
         timelineRecordingAction.set({ id: "clear_background" })
     },
-    F2: () => {
+    F2: (e?: any) => {
+        if (e?.repeat) return false
         // return if "rename" is selected
         if (get(outLocked) || (get(selected).id && get(selected).id !== "scripture" && !get(focusMode))) return false
         if (presentationControllersKeysDisabled()) return false
 
-        clearSlide()
+        const now = Date.now()
+        const isDoublePress = now - lastF2Time < 500
+        lastF2Time = isDoublePress ? 0 : now
+
+        clearSlide(isDoublePress)
         timelineRecordingAction.set({ id: "clear_slide" })
         return true
     },
@@ -512,7 +523,7 @@ export async function togglePlayingMedia(e: Event | null = null, back = false, a
             const videoData = get(playingVideoState)[key] || {}
             if (videoData.type && videoData.type !== "background") return
 
-            VideoPlayer.start(currentlyPlaying, { paused: !videoData.paused }, [outputId])
+            VideoPlayer.start(currentlyPlaying, { paused: !videoData.paused, isOnline: type === "player" }, [outputId])
             return
         }
 
@@ -526,13 +537,21 @@ export async function togglePlayingMedia(e: Event | null = null, back = false, a
         const shouldLoop = typeof projectItem?.loop === "boolean" ? projectItem.loop : videoType === "background" ? true : false
         const shouldBeMuted = typeof projectItem?.muted === "boolean" ? projectItem.muted : videoType === "background" ? true : false
 
-        // clear slide
-        if (videoType === "foreground" || (videoType !== "background" && (type === "image" || !shouldLoop))) clearSlide()
+        const isStandalone = videoType === "foreground" || (videoType !== "background" && (type === "image" || !shouldLoop))
+        if (isStandalone) clearSlide(true)
 
-        const located = await getMedia(item.id)
-        if (!located) return
+        const bg: any = { type, startAt: 0, muted: shouldBeMuted, loop: shouldLoop, ...mediaStyle, isStandalone }
 
-        setOutput("background", { type, path: located.path, muted: shouldBeMuted, loop: shouldLoop, ...mediaStyle })
+        if (type === "player") {
+            bg.id = item.id
+        } else {
+            const located = await getMedia(item.id)
+            if (!located) return
+            bg.path = located.path
+        }
+
+        // timeout to not pause "player" video instantly when pressing "space"
+        setTimeout(() => setOutput("background", bg))
     } else if (type === "audio") {
         AudioPlayer.start(item.id, { name: (item as any).name || "" }, { pauseIfPlaying: true })
     } else if (type === "folder") {

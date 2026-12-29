@@ -93,8 +93,9 @@ export function moveBox(e: any, mouse: TMouse, ratio: number, active: (number | 
         const itemWidth = isResizing ? Number(styles.width) || currentDims.width : currentDims.width
         const itemHeight = isResizing ? Number(styles.height) || currentDims.height : currentDims.height
 
-        const slideWidth = Math.round(slideElem.offsetWidth / ratio)
-        const slideHeight = Math.round(slideElem.offsetHeight / ratio)
+        const slideRect = slideElem.getBoundingClientRect()
+        const slideWidth = Math.round(slideRect.width / ratio)
+        const slideHeight = Math.round(slideRect.height / ratio)
 
         const xLines = [0, slideWidth / 2, slideWidth]
         const yLines = [0, slideHeight / 2, slideHeight]
@@ -378,7 +379,7 @@ const maxRadius = 500
 export const radiusSliderOffset = 20
 export const radiusSliderRatio = 0.8
 export const radiusHandleSize = 6
-export function getRadius(e: any, mouse: any, ratio: number) {
+export function getRadius(e: any, mouse: any, ratio: number, cornerIndex?: number) {
     const itemElem = (mouse.e.target.closest(".stage_item") || mouse.e.target.closest(".item")) as HTMLElement
     const slideRect = itemElem?.closest(".slide")?.getBoundingClientRect()
     if (!slideRect) return 0
@@ -388,7 +389,10 @@ export function getRadius(e: any, mouse: any, ratio: number) {
     const dy = (e.clientY - slideRect.top) / ratio - (mouse.top + mouse.height / 2)
 
     const localX = dx * Math.cos(rot) + dy * Math.sin(rot) + mouse.width / 2
-    const relativeX = localX - radiusSliderOffset - radiusHandleSize / (2 * ratio)
+    const isRight = cornerIndex === 1 || cornerIndex === 2
+    const fromEdge = isRight ? mouse.width - localX : localX
+    const relativeX = fromEdge - radiusSliderOffset - radiusHandleSize / (2 * ratio)
 
-    return Math.max(0, Math.min(maxRadius, relativeX / radiusSliderRatio))
+    const limit = cornerIndex !== undefined ? 1000 : maxRadius
+    return Math.max(0, Math.min(limit, relativeX / radiusSliderRatio))
 }

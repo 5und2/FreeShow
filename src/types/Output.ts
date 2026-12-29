@@ -27,7 +27,7 @@ export interface Output {
     blackmagic?: boolean
     blackmagicData?: any
     webrtc?: boolean
-    webrtcData?: { url?: string; token?: string; streaming?: boolean; fps?: string | number; bitrate?: string | number }
+    webrtcData?: { url?: string; token?: string; streaming?: boolean; startedAt?: number; fps?: string | number; bitrate?: string | number }
     rtmp?: boolean
     rtmpData?: RtmpData
     forcedResolution?: Resolution
@@ -48,9 +48,12 @@ export interface RtmpDestination {
     url: string
     key: string
     enabled: boolean
+    /** url is a file path: the encoded stream is recorded there instead of being sent */
+    file?: boolean
 }
 export interface RtmpData {
     streaming?: boolean
+    startedAt?: number
     fps?: string | number
     bitrate?: string | number
     rateControl?: "cbr" | "vbr"
@@ -67,9 +70,13 @@ export interface RtmpStatus {
      */
     [destinationId: string]: { state: RtmpDestinationState; error?: string; restarts?: number; lastIssue?: string }
 }
+export interface StreamStats {
+    fps: number
+    bitrate: number
+}
 
 export interface OutData {
-    refresh?: boolean
+    refresh?: number
     background?: null | OutBackground
     slide?: null | OutSlide
     effects?: string[]

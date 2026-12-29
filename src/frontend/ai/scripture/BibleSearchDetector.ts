@@ -142,6 +142,65 @@ export class BibleSearchDetector {
         return total ? covered / total : 0
     }
 
+    // Calculates sequential phrase / n-gram match between input tokens and verse tokens
+    private computePhraseMatch(verseId: number, queryWordIds: number[]): { bonus: number; maxRun: number; matchingBigrams: number } {
+        if (queryWordIds.length < 2) return { bonus: 1.0, maxRun: queryWordIds.length, matchingBigrams: 0 }
+
+        const start = this.cacheData.verseTokensOffsets[verseId]
+        const end = this.cacheData.verseTokensOffsets[verseId + 1]
+        const verseLen = end - start
+        if (verseLen === 0) return { bonus: 1.0, maxRun: 0, matchingBigrams: 0 }
+
+        const qLen = queryWordIds.length
+
+        // Find the longest contiguous matching sub-sequence of query tokens within the verse
+        let maxRun = 0
+        for (let i = start; i < end; i++) {
+            for (let j = 0; j < qLen; j++) {
+                if (this.cacheData.verseTokens[i] === queryWordIds[j]) {
+                    let run = 1
+                    while (i + run < end && j + run < qLen && this.cacheData.verseTokens[i + run] === queryWordIds[j + run]) {
+                        run++
+                    }
+                    if (run > maxRun) maxRun = run
+                }
+            }
+        }
+
+        // Count matching bigrams (adjacent word pairs)
+        let matchingBigrams = 0
+        const totalBigrams = qLen - 1
+        for (let j = 0; j < totalBigrams; j++) {
+            const w1 = queryWordIds[j]
+            const w2 = queryWordIds[j + 1]
+            for (let i = start; i < end - 1; i++) {
+                if (this.cacheData.verseTokens[i] === w1 && this.cacheData.verseTokens[i + 1] === w2) {
+                    matchingBigrams++
+                    break
+                }
+            }
+        }
+
+        // Exact full phrase match
+        if (maxRun === qLen) return { bonus: 1.6, maxRun, matchingBigrams }
+
+        // Substantial contiguous phrase match (e.g. 3+ contiguous words matching)
+        if (maxRun >= 3) {
+            const runRatio = maxRun / qLen
+            return { bonus: 1.2 + runRatio * 0.3, maxRun, matchingBigrams }
+        }
+
+        if (matchingBigrams > 0) {
+            const bigramRatio = matchingBigrams / totalBigrams
+            return { bonus: 1.0 + bigramRatio * 0.4, maxRun, matchingBigrams }
+        }
+
+        // For short queries (<= 5 tokens) where words are scattered with 0 adjacent bigrams, apply a penalty
+        if (qLen >= 3 && qLen <= 5) return { bonus: 0.65, maxRun, matchingBigrams }
+
+        return { bonus: 1.0, maxRun, matchingBigrams }
+    }
+
     private parseReference(refStr: string): { book: string; chapter: number; verse: number } | null {
         if (!refStr) return null
         const match = refStr.match(/^((?:[1-3]\s+)?[\p{L}\s]+)\s+(\d+):(\d+)(?:-(\d+))?$/u)
@@ -193,8 +252,7 @@ export class BibleSearchDetector {
         const upcomingVerseMap = this.getUpcomingVerseMap(currentlyOutputted || "", 3)
 
         const allTokens = this.tokenizeText(cleanInput)
-        // a few common words can all land in one verse, so a chunk this short is not a quote
-        if (allTokens.length < 6) return null
+        if (allTokens.length < 4) return null
 
         const windowSizes = [20, 60, 80, 120]
         let bestResult: { match: MatchResult | null; hasAnyCandidates: boolean; isAmbiguous: boolean } | null = null
@@ -275,10 +333,10 @@ export class BibleSearchDetector {
             return { match: null, hasAnyCandidates: false, isAmbiguous: false }
         }
 
+        const oovIdf = Math.min(5.0, Math.log(this.cacheData.totalVerses + 1) * 0.5)
         const recentHighValueIdfSum = inputTokens.reduce((sum, token, index) => {
             const wordId = this.cacheData.vocabToIdMap.get(token)
-            if (wordId === undefined) return sum
-            const idf = this.cacheData.wordIdf[wordId]
+            const idf = wordId === undefined ? oovIdf : this.cacheData.wordIdf[wordId]
             if (idf <= tokenThreshold) return sum
             const distanceFromEnd = totalTokensCount - 1 - index
             return sum + idf * Math.pow(0.98, distanceFromEnd)
@@ -294,6 +352,7 @@ export class BibleSearchDetector {
 
         const currentVerseId = currentlyOutputted ? this.cacheData.verseToIdMap.get(currentlyOutputted.toLowerCase()) : undefined
         const queryWords = new Set(highValueTokensWithWeight.map((item) => item.wordId))
+        const queryWordIds = inputTokens.map((t) => this.cacheData.vocabToIdMap.get(t) ?? -1)
 
         for (const [verseId, accumulatedIdf] of candidateScores.entries()) {
             const matchCount = candidateMatchedCount.get(verseId) || 0
@@ -312,8 +371,22 @@ export class BibleSearchDetector {
             let scoreRatio = recentHighValueIdfSum > 0 ? matchedQueryIdf / recentHighValueIdfSum : accumulatedIdf / matchedQueryIdf
 
             scoreRatio = Math.min(scoreRatio, 1.0)
+
+            // Bonus for phrase / consecutive word matches vs scattered words
+            const phraseMatch = this.computePhraseMatch(verseId, queryWordIds)
+            scoreRatio *= phraseMatch.bonus
+
+            // For short inputs (e.g. 4 tokens like "In the beginning God"), require consecutive phrase match (at least 3 contiguous tokens or exact match)
+            if (allTokens.length <= 4 && phraseMatch.maxRun < 3 && !isCurrent) continue
+
+            // Require sufficient information content (total matched IDF) so a few common words don't get inflated to high confidence
+            const isExactPhrase = phraseMatch.maxRun === queryWordIds.length
+            const minIdfForFullConfidence = isCurrent || upcomingDist === 1 ? 8 : isExactPhrase ? 10 : 16
+            scoreRatio *= Math.min(1, accumulatedIdf / minIdfForFullConfidence)
+
             // a handful of common words can match a long verse completely; the match is worth what it covers of the verse
-            scoreRatio *= Math.min(1, this.verseCoverage(verseId, queryWords) / 0.25)
+            const coverageTarget = Math.min(0.35, Math.max(0.18, queryWords.size * 0.04))
+            scoreRatio *= Math.min(1, this.verseCoverage(verseId, queryWords) / coverageTarget)
             const candidateParsed = this.parseReference(ref)
 
             if (isCurrent) {
@@ -358,23 +431,39 @@ export class BibleSearchDetector {
 
         let isAmbiguous = false
         let ambiguityPenalty = 1.0
+        let uniquenessMultiplier = 1.0
 
         if (evaluatedCandidates.length > 1) {
             const secondMatch = evaluatedCandidates[1]
             const relativeRatio = secondMatch.finalScore / (topMatch.finalScore || 1)
 
-            if (relativeRatio > 0.65 && !topMatch.isCurrent && topMatch.upcomingDistance !== 1) {
+            if (relativeRatio > 0.75 && !topMatch.isCurrent && topMatch.upcomingDistance !== 1) {
                 const topParsed = this.parseReference(topMatch.ref)
                 const secondParsed = this.parseReference(secondMatch.ref)
 
                 if (topParsed?.book.toLowerCase() !== secondParsed?.book.toLowerCase() || topParsed?.chapter !== secondParsed?.chapter) {
                     isAmbiguous = true
-                    ambiguityPenalty = 1 - (relativeRatio - 0.65)
+                    ambiguityPenalty = 1 - (relativeRatio - 0.75)
                 }
+            } else if (relativeRatio < 0.45) {
+                // Dominant winner over the next candidate
+                uniquenessMultiplier = 1.25
+            } else if (relativeRatio < 0.6) {
+                uniquenessMultiplier = 1.15
             }
+        } else {
+            // Only one candidate in the entire Bible matched
+            uniquenessMultiplier = 1.4
         }
 
-        const confidence = Math.min(Math.max(Math.round(topMatch.finalScore * 100 * ambiguityPenalty), 51), 98)
+        let baseConfidence = topMatch.finalScore * 100 * ambiguityPenalty * uniquenessMultiplier
+
+        // If a candidate uniquely stands out with high score and minimal ambiguity, ensure high confidence so it can suggest/autoplay
+        if (!isAmbiguous && uniquenessMultiplier > 1.0 && topMatch.finalScore >= 0.65) {
+            baseConfidence = Math.max(baseConfidence, 80)
+        }
+
+        const confidence = Math.min(Math.max(Math.round(baseConfidence), 51), 98)
 
         if (confidence < 70) {
             return { match: null, hasAnyCandidates: true, isAmbiguous }
@@ -393,8 +482,8 @@ export class BibleSearchDetector {
         if (isCancelled?.()) return null
 
         const mishearingsCorrected = normalizeMishearings(transcript)
-        const rawNormalizedNumbers = normalizeNumbers(transcript)
-        const mishearingsNormalizedNumbers = normalizeNumbers(mishearingsCorrected)
+        const rawNormalizedNumbers = normalizeNumbers(transcript, this.cacheData.bookNames)
+        const mishearingsNormalizedNumbers = normalizeNumbers(mishearingsCorrected, this.cacheData.bookNames)
 
         const rawNormalized = normalizeReferences(rawNormalizedNumbers, this.cacheData)
         const mishearingsNormalized = normalizeReferences(mishearingsNormalizedNumbers, this.cacheData)
@@ -434,10 +523,8 @@ export class BibleSearchDetector {
 
         if (this.DEBUG_MODE) console.log("[DETECTION] Best content match:", bestContentMatch)
 
-        if (refMatch && refMatch.confidence >= 75) {
-            if (bestContentMatch && bestContentMatch.confidence >= 80) return bestContentMatch
-            return refMatch
-        }
+        // explicit book/chapter/verse reference has priority
+        if (refMatch && refMatch.confidence >= 75) return refMatch
 
         return bestContentMatch || null
     }

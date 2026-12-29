@@ -1,4 +1,5 @@
 import { app } from "electron"
+import fs from "fs"
 import path from "path"
 import { isProd } from ".."
 import { Main } from "../../types/IPC/Main"
@@ -6,16 +7,18 @@ import type { Folders, Projects } from "../../types/Projects"
 import type { Show } from "../../types/Show"
 import { restoreFiles, startBackup } from "../data/backup"
 import { _store, getStore, safeStoreSet, storeFilesData } from "../data/store"
-import { compressToZip, decompressZipStream, getZipModifiedDates } from "../data/zip"
+import { compressToZip, decompressZipStream, getZipModifiedDates, verifyZip } from "../data/zip"
 import { sendMain } from "../IPC/main"
 import { asyncPool, createFolder, deleteFile, deleteFolderAsync, doesPathExistAsync, getDataFolderPath, getFileStatsAsync, getTimePointString, loadShows, moveFileAsync, readFileAsync, readFolderAsync, writeFileAsync } from "../utils/files"
 import { clone, getMachineId } from "../utils/helpers"
 import { getChurchAppsSyncManager } from "./ChurchAppsSyncManager"
+import { getS3SyncManager } from "./S3SyncManager"
 import { SyncLedger, type Changes } from "./syncLedger"
 
-export type SyncProviderId = "churchApps"
+export type SyncProviderId = "churchApps" | "s3"
 const getManager = {
-    churchApps: getChurchAppsSyncManager
+    churchApps: getChurchAppsSyncManager,
+    s3: getS3SyncManager
 }
 
 export async function canSync({ id }: { id: SyncProviderId } = { id: "churchApps" }): Promise<boolean> {
@@ -59,7 +62,7 @@ const MERGE_INDIVIDUAL = ["OVERLAYS", "PROJECTS", "STAGE", "TEMPLATES", "SYNCED_
 
 // SYNCED_SETTINGS item-collections merged per-item via ledger.
 // Atomic settings (e.g. drawSettings) keep newest-file-wins behavior.
-const SYNCED_SETTINGS_COLLECTIONS = ["categories", "overlayCategories", "templateCategories", "styles", "profiles", "timers", "variables", "audioStreams", "audioPlaylists", "scriptures", "groups", "midiIn", "emitters", "playerVideos", "videoMarkers", "mediaTags", "playerTags", "actionTags", "variableTags", "timerTags", "customizedIcons", "globalTags", "globalRegexes", "customMetadata", "effects", "syncedOutputs"]
+const SYNCED_SETTINGS_COLLECTIONS = ["categories", "overlayCategories", "templateCategories", "styles", "profiles", "timers", "variables", "audioStreams", "audioPlaylists", "scriptures", "groups", "midiIn", "emitters", "playerVideos", "videoMarkers", "mediaTags", "playerTags", "actionTags", "variableTags", "timerTags", "customizedIcons", "globalTags", "globalRegexes", "customMetadata", "effects", "syncedOutputs", "providerItemLinks"]
 
 const STALE_MERGE_GUARD_MS = 1000 * 60 * 60 * 24 * 30 // 30 days
 function getMergeGuardKey(data: { id: SyncProviderId; churchId: string; teamId: string }) {
@@ -91,6 +94,7 @@ export async function syncData(data: { id: SyncProviderId; churchId: string; tea
 
     const cloudDataPath = await provider.getData(data.churchId, data.teamId, EXTRACT_LOCATION)
     if (!cloudDataPath) {
+        if (readOnly) return await finish(false, "No cloud data found.")
         const uploadResult = await uploadLocalData()
         return await finish(uploadResult.success, uploadResult.error)
     }
@@ -142,6 +146,7 @@ export async function syncData(data: { id: SyncProviderId; churchId: string; tea
             if (!deviceExists) {
                 markAsNewSync()
                 CHANGES.devices.push(deviceId)
+                localMergedIn = true
             } else if (isNewDevice) {
                 removeDeviceRecords()
             }
@@ -170,6 +175,8 @@ export async function syncData(data: { id: SyncProviderId; churchId: string; tea
     // MERGE
     const cloudBibleNames: string[] = []
     const cloudShowNames: string[] = []
+    const downloadedBibleFiles = new Set<string>()
+    const downloadedShowFiles = new Set<string>()
 
     await asyncPool(50, extractedFiles, async (file) => {
         if (!file) return
@@ -185,6 +192,7 @@ export async function syncData(data: { id: SyncProviderId; churchId: string; tea
                 cloudBibleNames.push(bibleName)
 
                 if (data.method === "replace") {
+                    downloadedBibleFiles.add(bibleName)
                     await moveFileAsync(cloudPath, localBiblePath)
                     return
                 }
@@ -195,7 +203,10 @@ export async function syncData(data: { id: SyncProviderId; churchId: string; tea
                 const result = await checkCloudEntry("BIBLES", bibleName, null, getLocalData, isCloudNewer)
 
                 if (result.action === "delete") deleteFile(localBiblePath)
-                else if (result.action === "create" || result.action === "download") await moveFileAsync(cloudPath, localBiblePath)
+                else if (result.action === "create" || result.action === "download") {
+                    downloadedBibleFiles.add(bibleName)
+                    await moveFileAsync(cloudPath, localBiblePath)
+                }
             } catch (err) {
                 console.error("Failed to write bible:", file?.name, err)
             }
@@ -235,6 +246,7 @@ export async function syncData(data: { id: SyncProviderId; churchId: string; tea
                 async function download(isNew: boolean) {
                     if (!isNew) replacedShows.push(show.name)
                     if (_id) downloadedShowIds.push(_id)
+                    downloadedShowFiles.add(fileName)
                     await writeFileAsync(localShowPath, cloudFile)
                 }
             } catch (err) {
@@ -278,6 +290,7 @@ export async function syncData(data: { id: SyncProviderId; churchId: string; tea
                     async function download(isNew: boolean) {
                         if (!isNew) replacedShows.push(show.name)
                         if (id) downloadedShowIds.push(id)
+                        downloadedShowFiles.add(fileName)
                         await writeFileAsync(localShowPath, JSON.stringify([id, show]))
                     }
                 } catch (err) {
@@ -321,11 +334,14 @@ export async function syncData(data: { id: SyncProviderId; churchId: string; tea
                 // send to frontend
                 const localData = localStore.store
                 sendMain(Main[id], localData)
-            } else if (localFileModified) {
-                // Local wins: carry real edit time into ledger for other devices.
+            } else {
+                // Local wins: carry real edit time into ledger for other devices (if tracked),
+                // and mark local as merged in so changes are uploaded to cloud.
                 localMergedIn = true
-                if (!CHANGES.fileModified) CHANGES.fileModified = {}
-                CHANGES.fileModified[id] = Math.max(CHANGES.fileModified[id] || 0, localFileModified)
+                if (localFileModified) {
+                    if (!CHANGES.fileModified) CHANGES.fileModified = {}
+                    CHANGES.fileModified[id] = Math.max(CHANGES.fileModified[id] || 0, localFileModified)
+                }
             }
             return
         }
@@ -372,16 +388,18 @@ export async function syncData(data: { id: SyncProviderId; churchId: string; tea
             // device's items (see #3335). Items present on both sides have no per-item "modified" to compare,
             // so conflicts fall back to whichever whole settings file is newer (see #3772).
             const cloudFileIsNewer = isNewDevice || (await isCloudNewerThanFile(localStore.path, modifiedDates[file.name]))
-            for (const [type, object] of Object.entries<{ [key: string]: any }>(cloudFileData)) {
-                const isCollection = SYNCED_SETTINGS_COLLECTIONS.includes(type) && !!object && typeof object === "object" && !Array.isArray(object)
+            for (const type of new Set([...Object.keys(cloudFileData), ...Object.keys(localData)])) {
+                const object = cloudFileData[type]
+                const isCollection = SYNCED_SETTINGS_COLLECTIONS.includes(type)
                 if (!isCollection) {
                     // atomic setting (e.g. drawSettings): keep newest-file-wins
-                    if (cloudFileIsNewer) localData[type] = object
+                    if (cloudFileIsNewer && type in cloudFileData) localData[type] = object
+                    else if (!cloudFileIsNewer && JSON.stringify(localData[type]) !== JSON.stringify(object)) localMergedIn = true
                     continue
                 }
 
                 if (!localData[type] || typeof localData[type] !== "object") localData[type] = {}
-                localData[type] = ledger.mergeCollection(id, type, object, localData[type], cloudFileIsNewer)
+                localData[type] = ledger.mergeCollection(id, type, object || {}, localData[type], cloudFileIsNewer)
             }
         } else {
             // merge individual objects
@@ -413,30 +431,35 @@ export async function syncData(data: { id: SyncProviderId; churchId: string; tea
     })
 
     // check any local instance not in cloud
-    if (showsFound) {
-        const showNames = await readFolderAsync(showsFolder)
-        const localShows = getLocalOnlyKeys(cloudShowNames, showNames)
-        for (const fileName of localShows) {
-            const result = checkLocalEntry("SHOWS_CONTENT", fileName)
+    async function reconcileLocalFiles(folder: string, cloudNames: string[], downloadedFiles: Set<string>, changeId: ChangeId) {
+        const localNames = await readFolderAsync(folder)
+        const localNamesSet = new Set(localNames)
+        const cloudNamesLower = new Map(cloudNames.map((n) => [n.toLowerCase(), n]))
 
-            const localShowPath = path.join(showsFolder, fileName)
-            if (result.action === "delete") deleteFile(localShowPath)
+        for (const fileName of getLocalOnlyKeys(cloudNames, localNames)) {
+            const localPath = path.join(folder, fileName)
+
+            const cloudName = cloudNamesLower.get(fileName.toLowerCase())
+            if (cloudName && !localNamesSet.has(cloudName)) {
+                // Case-only rename on a case-insensitive filesystem: match cloud casing if downloaded, otherwise keep local
+                if (downloadedFiles.has(cloudName)) await fs.promises.rename(localPath, path.join(folder, cloudName))
+                continue
+            }
+
+            const result = checkLocalEntry(changeId, fileName)
+            if (result.action === "delete") deleteFile(localPath)
         }
+    }
+
+    if (showsFound) {
+        await reconcileLocalFiles(showsFolder, cloudShowNames, downloadedShowFiles, "SHOWS_CONTENT")
 
         // send to frontend
         loadShows(false, replacedShows)
         if (_store.SHOWS) sendMain(Main.SHOWS, _store.SHOWS.store)
     }
 
-    // check any local instance not in cloud
-    const bibleNames = await readFolderAsync(biblesFolder)
-    const localBibles = getLocalOnlyKeys(cloudBibleNames, bibleNames)
-    for (const fileName of localBibles) {
-        const result = checkLocalEntry("BIBLES", fileName)
-
-        const localBiblePath = path.join(biblesFolder, fileName)
-        if (result.action === "delete") deleteFile(localBiblePath)
-    }
+    await reconcileLocalFiles(biblesFolder, cloudBibleNames, downloadedBibleFiles, "BIBLES")
 
     if (readOnly || (!localMergedIn && !ledger.localMergedIn)) {
         // store the last modified cloud time, to prevent overwriting cloud data with old local data
@@ -472,14 +495,24 @@ export async function syncData(data: { id: SyncProviderId; churchId: string; tea
 
     async function uploadLocalData(): Promise<{ success: boolean; error?: string }> {
         let success = false
+        let reason = ""
         try {
             const zipPath = await compressUserData()
-            if (zipPath) success = await provider!.uploadData(data.teamId, zipPath)
-        } catch (err) {
+            if (!zipPath) {
+                reason = "Failed to compress data"
+            } else {
+                success = await provider!.uploadData(data.teamId, zipPath)
+                if (!success && "lastUploadError" in provider! && provider.lastUploadError) reason = provider.lastUploadError
+            }
+        } catch (err: any) {
             console.error("Could not upload data to cloud:", err)
+            reason = err?.message || ""
         }
 
-        if (!success) return { success, error: "Could not upload your data to the cloud. Please try again." }
+        if (!success) {
+            const detail = reason ? ` (${reason})` : ""
+            return { success, error: `Could not upload your data to the cloud${detail}. Please try again.` }
+        }
         return { success }
     }
 
@@ -609,6 +642,12 @@ async function compressUserData(): Promise<string | null> {
         return null
     }
 
+    if (!(await verifyZip(zipPath))) {
+        console.error("Compressed cloud sync zip failed verification:", zipPath)
+        deleteFile(zipPath)
+        return null
+    }
+
     await deleteUnusedZips(outputFolderPath, zipPath)
 
     return zipPath
@@ -651,7 +690,6 @@ async function deleteUnusedZips(folderPath: string, excludeZip: string) {
 
 async function checkCloudEntry(id: ChangeId, key: string, cloudData: any, getLocalData: () => Promise<any> | any, isCloudNewer?: () => Promise<boolean>) {
     const cloudModTime = getModifiedDate(cloudData)
-    if (cloudData !== null && !cloudModTime) return { action: "skip" } // invalid: no modified time
 
     const localValue = await getLocalData()
 
@@ -660,10 +698,10 @@ async function checkCloudEntry(id: ChangeId, key: string, cloudData: any, getLoc
 
     // exists both locally and in cloud → resolve the tie by modified time (newest wins) and let the
     // ledger apply it — it still forces delete/skip first if the item is marked deleted/created.
-    let localModTime = getModifiedDate(localValue)
-    if (cloudData !== null && !localModTime) localModTime = setModifiedDate()
+    const localModTime = getModifiedDate(localValue)
 
-    const cloudIsNewer = isCloudNewer ? await isCloudNewer() : cloudModTime > localModTime
+    // new devices will download from cloud if existing
+    const cloudIsNewer = isNewDevice || (isCloudNewer ? await isCloudNewer() : cloudModTime > localModTime)
     return ledger.resolveCloudEntry(id, key, true, cloudIsNewer)
 
     function getModifiedDate(data: any): number {
@@ -673,13 +711,6 @@ async function checkCloudEntry(id: ChangeId, key: string, cloudData: any, getLoc
         if (data.timestamps?.created) return data.timestamps.created
         // everything else
         return data.modified || 0
-    }
-
-    // some entries might be missing the "modified" key, this ensures they all have it
-    function setModifiedDate() {
-        const now = Date.now()
-        localValue.modified = now
-        return now
     }
 }
 
@@ -721,6 +752,10 @@ type ChangeId = keyof typeof _store | "SHOWS_CONTENT" | "BIBLES"
 // keep track of last changed time so we can know which devices to ignore eventually
 function getLatestChanges() {
     const deviceId = getDeviceId()
+
+    if (!CHANGES.devices) CHANGES.devices = []
+    if (!CHANGES.devices.includes(deviceId)) CHANGES.devices.push(deviceId)
+
     if (!CHANGES.modified) CHANGES.modified = {}
     CHANGES.modified[deviceId] = Date.now()
     return CHANGES

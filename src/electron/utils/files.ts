@@ -7,7 +7,6 @@ import { ExifImage } from "exif"
 import fs, { type Stats } from "fs"
 import path, { join, parse } from "path"
 import { uid } from "uid"
-import upath from "upath"
 import { fileURLToPath } from "url"
 import { Main } from "../../types/IPC/Main"
 import { ToMain } from "../../types/IPC/ToMain"
@@ -33,6 +32,8 @@ function isPermissionDeniedError(err: unknown): boolean {
 }
 
 // GENERAL
+
+export const toUnix = (p: string) => p.replace(/\\/g, "/")
 
 export function doesPathExist(filePath: string): boolean {
     if (!filePath) return false
@@ -243,6 +244,7 @@ export function getFileStats(filePath: string, disableLog = false) {
     }
 }
 
+const WINDOWS_RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
 export function sanitizeFileName(name: string) {
     if (!name || typeof name !== "string") return ""
 
@@ -252,6 +254,10 @@ export function sanitizeFileName(name: string) {
     name = name.replace(/\s+/g, " ").trim()
     // Remove trailing dots/spaces (Windows disallows these)
     name = name.replace(/[.\s]+$/g, "")
+    // Avoid Windows reserved device names
+    if (WINDOWS_RESERVED_NAMES.test(name)) name += "_"
+    // Leave room for file extension (max 255 chars on NTFS)
+    if (name.length > 240) name = name.slice(0, 240).replace(/[.\s]+$/g, "")
 
     return name
 }
@@ -304,26 +310,44 @@ export function getValidFileName(filePath: string) {
 
 // SELECT DIALOGS
 
+const lastOpenedPaths: { [type: string]: string } = {}
+
 export async function selectFilesDialog(title = "", filters: Electron.FileFilter, multiple = true, initialPath = ""): Promise<string[]> {
     // crashes if empty in electron v37
     if (!filters.extensions?.length) filters.extensions = ["*"]
 
+    const dialogTypeKey = (filters.extensions || []).slice().sort().join(",") || "all"
+    const defaultPath = initialPath || lastOpenedPaths[dialogTypeKey] || ""
+
     const options: Electron.OpenDialogOptions = { properties: ["openFile"], filters: [{ name: filters.name, extensions: filters.extensions }] }
     if (title) options.title = title
     if (multiple) options.properties!.push("multiSelections")
-    if (initialPath) options.defaultPath = initialPath
-
-    const result = await dialog.showOpenDialog(mainWindow!, options)
-    return result.canceled ? [] : result.filePaths || []
-}
-
-export async function selectFolderDialog(title = "", defaultPath = ""): Promise<string> {
-    const options: Electron.OpenDialogOptions = { properties: ["openDirectory"] }
-    if (title) options.title = title
     if (defaultPath) options.defaultPath = defaultPath
 
     const result = await dialog.showOpenDialog(mainWindow!, options)
-    return result.canceled || !result.filePaths.length ? "" : result.filePaths[0]
+    if (result.canceled || !result.filePaths?.length) return []
+
+    const selectedPath = result.filePaths[0]
+    if (selectedPath) lastOpenedPaths[dialogTypeKey] = path.dirname(selectedPath)
+
+    return result.filePaths || []
+}
+
+export async function selectFolderDialog(title = "", defaultPath = ""): Promise<string> {
+    const dialogTypeKey = "folder"
+    const chosenDefaultPath = defaultPath || lastOpenedPaths[dialogTypeKey] || ""
+
+    const options: Electron.OpenDialogOptions = { properties: ["openDirectory"] }
+    if (title) options.title = title
+    if (chosenDefaultPath) options.defaultPath = chosenDefaultPath
+
+    const result = await dialog.showOpenDialog(mainWindow!, options)
+    if (result.canceled || !result.filePaths?.length) return ""
+
+    const selectedFolder = result.filePaths[0]
+    if (selectedFolder) lastOpenedPaths[dialogTypeKey] = selectedFolder
+
+    return selectedFolder
 }
 
 // DATA FOLDERS
@@ -731,59 +755,61 @@ function formatTimestamp(ms: number): string {
 const CHUNK_SIZE = 1024 * 1024 // Read in 1MB chunks
 function parseMp4File<T>(filePath: string, fallback: T, setupListeners: (mp4boxfile: any, resolve: (res: T) => void) => void): Promise<T> {
     return new Promise((resolve) => {
-        if (!fs.existsSync(filePath)) return resolve(fallback)
-
-        const MP4Box = require("mp4box")
-
-        let fd: number | null = null
+        let file: fs.promises.FileHandle | null = null
         let settled = false
 
         const cleanupAndResolve = (result: T) => {
             if (settled) return
             settled = true
-            if (fd !== null) {
-                try {
-                    fs.closeSync(fd)
-                } catch {}
-            }
+            file?.close().catch(() => {})
             resolve(result)
         }
 
-        try {
-            const stats = fs.statSync(filePath)
-            fd = fs.openSync(filePath, "r")
+        const parse = async () => {
+            file = await fs.promises.open(filePath, "r")
+            const { size } = await file.stat()
 
+            // Fast check: ISO-BMFF / MP4 containers must contain an "ftyp" box near the beginning
+            const headerBytes = Math.min(size, 256 * 1024)
+            const header = Buffer.allocUnsafe(headerBytes)
+            await file.read(header, 0, headerBytes, 0)
+            if (!header.includes("ftyp")) return cleanupAndResolve(fallback)
+
+            const MP4Box = require("mp4box")
             const mp4boxfile = MP4Box.createFile()
             mp4boxfile.onError = () => cleanupAndResolve(fallback)
 
             setupListeners(mp4boxfile, cleanupAndResolve)
 
+            // read where mp4box asks next, so media data is skipped when the moov box is at the end
             let offset = 0
-            const buffer = Buffer.allocUnsafe(CHUNK_SIZE)
-
-            while (offset < stats.size && !settled) {
-                const bytesRead = fs.readSync(fd, buffer, 0, CHUNK_SIZE, offset)
-                if (bytesRead === 0) break
+            while (offset < size && !settled) {
+                const buffer = Buffer.allocUnsafe(Math.min(CHUNK_SIZE, size - offset))
+                const { bytesRead } = await file.read(buffer, 0, buffer.length, offset)
+                if (bytesRead === 0 || settled) break
 
                 const arrayBuffer = buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + bytesRead) as ArrayBuffer & { fileStart?: number }
                 arrayBuffer.fileStart = offset
-                offset += bytesRead
 
                 // Safeguard against internal mp4box runtime errors
+                let next: number
                 try {
-                    mp4boxfile.appendBuffer(arrayBuffer)
+                    next = mp4boxfile.appendBuffer(arrayBuffer)
                 } catch {
                     return cleanupAndResolve(fallback)
                 }
+
+                if (next === offset) break
+                offset = next
             }
 
             try {
                 mp4boxfile.flush()
             } catch {}
             if (!settled) cleanupAndResolve(fallback)
-        } catch {
-            cleanupAndResolve(fallback)
         }
+
+        parse().catch(() => cleanupAndResolve(fallback))
     })
 }
 
@@ -834,7 +860,7 @@ export async function locateMediaFile({ filePath, folders }: { filePath: string;
     // Media Sync Folder
     const mediaFolder = getMediaSyncFolderPath()
     const folderId = getFileParentFolderId(normalizedOriginalPath)
-    const fileName = upath.basename(normalizedOriginalPath)
+    const fileName = path.posix.basename(toUnix(normalizedOriginalPath))
     const mediaFilePath = path.join(mediaFolder, folderId, fileName)
     if ((await doesMediaExist({ path: mediaFilePath })).exists) return { path: mediaFilePath, hasChanged: true }
     const searchFolders = [mediaFolder, ...folders].map(normalizeLocalPath).filter((folderPath) => folderPath)
@@ -849,7 +875,7 @@ export async function locateMediaFile({ filePath, folders }: { filePath: string;
         return { path: cachedPath, hasChanged: false }
     }
 
-    const parentFolderName = upath.basename(upath.dirname(normalizedOriginalPath))
+    const parentFolderName = path.posix.basename(path.posix.dirname(toUnix(normalizedOriginalPath)))
 
     const newPath = await findMatches()
     if (!newPath) return null
@@ -962,7 +988,7 @@ export async function detectNewFiles() {
         return
     }
 
-    const MAX_TIME = 8 * 60 * 60 * 1000 // 8 hours
+    const MAX_TIME = 10 * 60 * 1000 // 10 minutes
     const ONE_MINUTE = 60 * 1000
     const WRITE_WAIT_MS = 2000
     const temporaryExtensions = [".crdownload", ".part", ".download", ".tmp"]
@@ -1162,8 +1188,8 @@ export async function addToMediaFolder(mediaPaths: string[], outputFolder?: stri
 }
 
 function getFileParentFolderId(filePath: string) {
-    const fileFolderPath = upath.dirname(filePath)
-    const parentFolderName = upath.basename(fileFolderPath)
+    const fileFolderPath = path.posix.dirname(toUnix(filePath))
+    const parentFolderName = path.posix.basename(fileFolderPath)
     const uniqueName = parentFolderName + "_" + filePathHashCode(fileFolderPath)
     return uniqueName
 }
@@ -1192,6 +1218,8 @@ export function loadShows(returnShows = false, reCacheNames: string[] = []) {
         .map((name) => name.slice(0, -5)) // remove .show extension
         .filter((trimmedName) => trimmedName) // remove files with no name
 
+    const filesInFolderSet = new Set(filesInFolder)
+
     for (const name of filesInFolder) checkShow(name)
     function checkShow(name: string) {
         const matchingShowId = cachedShowNames.get(name)
@@ -1214,7 +1242,8 @@ export function loadShows(returnShows = false, reCacheNames: string[] = []) {
 
         let id = show[0]
         // handle duplicate IDs across different show files
-        if (!id || newCachedShows[id] || (cachedShows[id] && cachedShows[id].name !== name)) {
+        const existingCachedName = cachedShows[id]?.name
+        if (!id || newCachedShows[id] || (existingCachedName && existingCachedName !== name && filesInFolderSet.has(existingCachedName))) {
             id = uid()
             writeFile(showPath, JSON.stringify([id, show[1]]), id)
         }
@@ -1251,6 +1280,7 @@ export async function loadShowsAsync(returnShows = false, reCacheNames: string[]
         .filter((name) => name.toLowerCase().endsWith(".show"))
         .map((name) => name.slice(0, -5)) // remove .show extension
         .filter((trimmedName) => trimmedName) // remove files with no name
+    const filesInFolderSet = new Set(filesInFolder)
 
     const cachedShows = getStore("SHOWS") || {}
     const newCachedShows: TrimmedShows = {}
@@ -1296,7 +1326,8 @@ export async function loadShowsAsync(returnShows = false, reCacheNames: string[]
 
             let id = show[0]
             // handle duplicate IDs across different show files
-            if (!id || newCachedShows[id] || (cachedShows[id] && cachedShows[id].name !== name)) {
+            const existingCachedName = cachedShows[id]?.name
+            if (!id || newCachedShows[id] || (existingCachedName && existingCachedName !== name && filesInFolderSet.has(existingCachedName))) {
                 id = uid()
                 await writeFileAsync(showPath, JSON.stringify([id, show[1]]), id)
             }
@@ -1330,16 +1361,24 @@ export async function loadShowsAsync(returnShows = false, reCacheNames: string[]
 function getTextCacheString(show: Show) {
     if (!show?.slides || show?.reference?.type) return ""
 
+    const getLineText = (line: any) => {
+        const text = line?.text
+        if (Array.isArray(text)) return text.map((a) => a?.value || "").join("")
+        return ""
+    }
+
     return Object.values(show.slides)
         .flatMap((slide) => slide?.items)
         .flatMap((item) => item?.lines || [])
-        .map((line) => (line?.text || []).map((text) => text?.value || "").join(""))
+        .map((line) => getLineText(line))
         .join(" ")
         .toLowerCase()
 }
 
 export function parseShow(jsonData: string) {
-    return parseJSON(jsonData) as [string, Show] | null
+    const parsed = parseJSON(jsonData)
+    if (!Array.isArray(parsed) || typeof parsed[0] !== "string" || !parsed[1] || typeof parsed[1] !== "object" || Array.isArray(parsed[1])) return null
+    return parsed as [string, Show]
 }
 // export function parseBible(jsonData: string) {
 //     return parseJSON(jsonData) as [string, Bible] | null
@@ -1393,7 +1432,7 @@ export function getShowsFromIds(showIds: string[], projectItems?: any[]) {
                 } as any)
             } else if (type === "image" || type === "video" || type === "audio") {
                 // Synthetic show for media slide
-                const filename = upath.basename(id)
+                const filename = path.posix.basename(toUnix(id))
                 shows.push({
                     id,
                     name: projectItem.name || filename,

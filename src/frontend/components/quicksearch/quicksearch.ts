@@ -16,7 +16,6 @@ import {
     categories,
     currentOutputSettings,
     disabledServers,
-    drawerTabsData,
     editMode,
     focusMode,
     folders,
@@ -56,6 +55,7 @@ import { slideItems, stageItems } from "../edit/values/items"
 import { keysToID } from "../helpers/array"
 import { duplicate } from "../helpers/clipboard"
 import { history } from "../helpers/history"
+import { setDrawerTabData } from "../helpers/historyHelpers"
 import { addStageItem } from "../stage/stage"
 import { Main } from "./../../../types/IPC/Main"
 import { getMediaResults, showResult } from "./quicksearchData"
@@ -495,11 +495,7 @@ const triggerActions = {
     },
     audio_playlist: (id: string) => {
         openDrawer("audio")
-
-        drawerTabsData.update((a) => {
-            if (a.audio) a.audio.activeSubTab = id
-            return a
-        })
+        setDrawerTabData("audio", id)
     },
     media: (id: string, data: any) => {
         const path = id
@@ -852,7 +848,8 @@ const showActions = [
     { id: "list", name: "show.list", icon: "list", data: { view: "list" } },
     { id: "lyrics", name: "show.lyrics", icon: "lyrics", data: { view: "lyrics" } },
     { id: "simple", name: "show.simple", icon: "simple", data: { view: "simple" } },
-    { id: "groups", name: "show.groups", icon: "groups", data: { view: "groups" } }
+    { id: "groups", name: "show.groups", icon: "groups", data: { view: "groups" } },
+    { id: "grouped", name: "show.grouped", icon: "grouped", data: { view: "grouped" } }
 ]
 
 function getShowActions() {

@@ -11,6 +11,7 @@ import { _show } from "../components/helpers/shows"
 import { getCustomStageLabel } from "../components/stage/stage"
 import { actions, activeProject, activeShow, events, groups, media, metronome, metronomeTimer, outputs, projects, showsCache, stageShows, timeFormat, timers, variables } from "../stores"
 import { connections } from "./../stores"
+import { chatMessages, receiveChatMessage } from "../components/chat/chat"
 import { translateText } from "./language"
 import { send } from "./request"
 import { arrayToObject, filterObjectArray, sendData, setConnectedState } from "./sendData"
@@ -62,14 +63,19 @@ async function getNextBackground(currentOutputSlide: OutSlide | null, returnPath
     if (!nextLayout) return {}
 
     const bgId = nextLayout.data.background || ""
-    let path = _show(currentOutputSlide.id).media([bgId]).get()?.[0]?.path || ""
+    const showMediaItem = _show(currentOutputSlide.id).media([bgId]).get()?.[0]
+    let path = showMediaItem?.path || ""
     if (typeof path !== "string") path = ""
 
-    if (returnPath) return { path, mediaStyle: get(media)[path] || {} }
+    const mediaData = get(media)[path]
+    const thumbnail = mediaData?.contentFile?.thumbnail || ""
 
-    const base64path = await getBase64Path(path)
+    if (returnPath) return { path, filePath: path, thumbnail, mediaStyle: mediaData || {} }
 
-    return { path: base64path, filePath: path, mediaStyle: get(media)[path] || {} }
+    const targetPath = thumbnail || path
+    const base64path = await getBase64Path(targetPath)
+
+    return { path: base64path || targetPath, filePath: path, thumbnail, mediaStyle: mediaData || {} }
 }
 
 export const receiveSTAGE = {
@@ -80,8 +86,8 @@ export const receiveSTAGE = {
     },
     LAYOUT: (data: { id: string; password?: string }, connectionId: string) => {
         let layout = get(stageShows)[data.id]
-        if (!layout || layout.disabled) return { channel: "ERROR", data: "noShow" }
-        if (layout.password && layout.password !== data.password) return { channel: "ERROR", data: "wrongPass" }
+        if (!layout || layout.disabled) return { channel: "ERROR", data: { key: "noShow" } }
+        if (layout.password && layout.password !== data.password) return { channel: "ERROR", data: { key: "wrongPass" } }
         setConnectedState("STAGE", connectionId, "active", data.id)
 
         layout = arrayToObject(filterObjectArray(get(stageShows), ["disabled", "name", "settings", "items"]))[data.id]
@@ -100,6 +106,7 @@ export const receiveSTAGE = {
         window.api.send(STAGE, { id: connectionId, channel: "VARIABLES", data: get(variables) })
         window.api.send(STAGE, { id: connectionId, channel: "METRONOME", data: get(metronome) })
         window.api.send(STAGE, { id: connectionId, channel: "METRONOME_TIMER", data: get(metronomeTimer) })
+        window.api.send(STAGE, { id: connectionId, channel: "CHAT", data: get(chatMessages) })
         send(STAGE, ["DATA"], { timeFormat: get(timeFormat) })
 
         // send media items
@@ -110,12 +117,18 @@ export const receiveSTAGE = {
         return layout
     },
 
+    CHAT_SEND: (data: { text?: string; sender?: string; options?: any[] }) => {
+        if (!data?.text) return
+        receiveChatMessage({ ...data, sender: data.sender || "Stage" })
+    },
+
     OUT: (data: any, connectionId: string = "") => {
-        let stageId = data?.id || get(connections).STAGE?.[connectionId]?.active || Object.values(get(connections).STAGE || {}).find((c: any) => c?.active)?.active
+        let stageId = (connectionId ? get(connections).STAGE?.[connectionId]?.active : "") || data?.id || (connectionId ? "" : Object.values(get(connections).STAGE || {}).find((c: any) => c?.active)?.active)
         if (!stageId) return
 
         const stageLayout = get(stageShows)[stageId]
         if (!stageLayout) return
+        if (connectionId && stageLayout.password && get(connections).STAGE?.[connectionId]?.active !== stageId) return
 
         const sourceOutputId = stageLayout.settings?.output
         const outputStores = get(outputs)
@@ -136,7 +149,12 @@ export const receiveSTAGE = {
     SHOW_DATA: (data: any, connectionId: string = "") => {
         let outSlideId = data?.id
         if (!outSlideId) {
-            const stageId = get(connections).STAGE?.[connectionId]?.active || Object.values(get(connections).STAGE || {}).find((c: any) => c?.active)?.active
+            const stageId = (connectionId ? get(connections).STAGE?.[connectionId]?.active : "") || (connectionId ? "" : Object.values(get(connections).STAGE || {}).find((c: any) => c?.active)?.active)
+            if (connectionId && stageId) {
+                const stageLayout = get(stageShows)[stageId]
+                if (stageLayout?.password && get(connections).STAGE?.[connectionId]?.active !== stageId) return
+            }
+
             const sourceOutputId = stageId ? get(stageShows)[stageId]?.settings?.output : ""
             const outputId = sourceOutputId && get(outputs)[sourceOutputId] ? sourceOutputId : getFirstOutput()?.id
             outSlideId = get(outputs)[outputId || ""]?.out?.slide?.id || ""
@@ -149,6 +167,11 @@ export const receiveSTAGE = {
         // send media items
         Object.values(show.media || {}).forEach(async (media) => {
             sendMediaData(media.path)
+        })
+        Object.values(show.slides || {}).forEach((slide) => {
+            slide.items?.forEach((item) => {
+                if (item.type === "media" && item.src) sendMediaData(item.src)
+            })
         })
 
         return { id: outSlideId, show }

@@ -32,6 +32,7 @@
 
     $: slideId = (customOffset !== null || slideIndex !== null) && showRef ? showRef[(customOffset ?? slideIndex)!]?.id || null : null
     $: slide = currentSlide?.id === "temp" ? getTempSlides(slideOffset) : currentSlide && slideId ? $showsCache[currentSlide?.id]?.slides?.[slideId] : null
+    $: slideBackgroundColor = (slide as any)?.settings?.color || currentSlide?.settings?.color || "transparent"
 
     function getTempSlides(slideOffset: number) {
         if (slideOffset < 0) {
@@ -95,7 +96,7 @@
 
         if (timeout) clearTimeout(timeout)
 
-        timeout = setTimeout(() => timeoutFinished(currentlyLoading), items?.length && stageItem?.auto !== false ? waitDuration : 0)
+        timeout = setTimeout(() => timeoutFinished(currentlyLoading), stageItem?.textFit !== "none" ? waitDuration : 0)
     }
 
     function timeoutFinished(newActive: boolean) {
@@ -118,22 +119,20 @@
 {#if style}
     {#if slide}
         <Main let:resolution let:width let:height>
-            <Zoomed background="transparent" style={getStyleResolution(resolution, width, height, "fit")} center>
+            <Zoomed background={slideBackgroundColor} style={getStyleResolution(resolution, width, height, "fit")} center>
                 <div class:loading={items1 && !firstActive}>
                     {#each items1 as item, i}
                         {#if !itemNumber || slide?.items?.length === 1 || itemNumber - 1 === i}
-                            <Textbox {item} customStyle={textStyle} {stageItem} {chords} {ref} maxLines={Number(slideOffset !== 0 && stageItem.lineCount)} maxLinesInvert={slideOffset < 0} stageAutoSize={(item.textFit !== "none" || item.auto) && autoSize} {fontSize} {clickRevealed} {revealed} isStage originalStyle />
+                            <Textbox {item} customStyle={textStyle} {stageItem} {chords} {ref} maxLines={Number(slideOffset !== 0 && stageItem.lineCount)} maxLinesInvert={slideOffset < 0} stageAutoSize={item.textFit !== "none" && autoSize} {fontSize} {clickRevealed} {revealed} isStage originalStyle />
                         {/if}
-                        <!-- (style ? item.auto && item.textFit === "growToFit" : item.auto) -->
                     {/each}
                 </div>
                 <div class:loading={items2 && firstActive}>
                     {#each items2 as item, i}
                         {#if !itemNumber || slide?.items?.length === 1 || itemNumber - 1 === i}
-                            <Textbox {item} customStyle={textStyle} {stageItem} {chords} {ref} maxLines={Number(slideOffset !== 0 && stageItem.lineCount)} maxLinesInvert={slideOffset < 0} stageAutoSize={(item.textFit !== "none" || item.auto) && autoSize} {fontSize} {clickRevealed} {revealed} isStage originalStyle />
+                            <Textbox {item} customStyle={textStyle} {stageItem} {chords} {ref} maxLines={Number(slideOffset !== 0 && stageItem.lineCount)} maxLinesInvert={slideOffset < 0} stageAutoSize={item.textFit !== "none" && autoSize} {fontSize} {clickRevealed} {revealed} isStage originalStyle />
                         {/if}
                     {/each}
-                    <!-- (style ? item.auto && (item.textFit || "shrinkToFit") === "growToFit" : item.auto) -->
                 </div>
             </Zoomed>
         </Main>

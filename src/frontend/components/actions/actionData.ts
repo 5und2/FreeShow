@@ -7,6 +7,7 @@ export const actionData = {
     index_select_project_item: { name: "actions.index_select_project_item", icon: "project", input: "index", incompatible: ["next_project_item", "previous_project_item"] },
     name_start_project_item: { name: "actions.name_start_project_item", icon: "project", input: "strval" },
     mark_active_as_played: { name: "actions.mark_played", icon: "check", input: "toggle" },
+    unmark_all_as_played: { name: "actions.unmark_all_as_played", icon: "check" },
 
     // SHOWS
     id_select_show: { SECTION: "guide_title.show", name: "actions.id_select_show", icon: "showIcon", input: "start_show" },
@@ -49,6 +50,11 @@ export const actionData = {
     id_start_effect: { common: true, canAddMultiple: true, name: "actions.id_start_effect", icon: "effects", input: "id" },
     id_select_overlay: { common: true, canAddMultiple: true, name: "actions.id_select_overlay", icon: "overlays", input: "id" },
 
+    // SCRIPTURE
+    start_scripture: { SECTION: "tabs.scripture", name: "tabs.scripture: inputs.start", icon: "scripture" },
+    scripture_next: { name: "tabs.scripture: media.next", icon: "scripture" },
+    scripture_previous: { name: "tabs.scripture: media.previous", icon: "scripture" },
+
     // OUTPUT
     start_scene: { SECTION: "guide_title.output", canAddMultiple: true, name: "actions.start_scene", icon: "scene", input: "id" },
     start_webrtc_stream: { name: "output.start_streaming (WebRTC)", icon: "record", input: "id" },
@@ -56,7 +62,7 @@ export const actionData = {
     start_rtmp_stream: { name: "output.start_streaming (RTMP)", icon: "record", input: "id" },
     stop_rtmp_stream: { name: "output.stop_streaming (RTMP)", icon: "stop", input: "id", red: true },
     start_output_recording: { name: "actions.start_recording", icon: "record", input: "id" },
-    stop_output_recording: { name: "actions.stop_recording", icon: "stop", red: true },
+    stop_output_recording: { name: "actions.stop_recording", icon: "stop", input: "id", red: true },
     lock_output: { canAddMultiple: true, name: "actions.toggle_output_lock", icon: "locked", input: "output_lock" },
     toggle_output_windows: { name: "actions.toggle_output_windows", icon: "outputs", input: "toggle", incompatible: ["toggle_output"] },
     toggle_output: { canAddMultiple: true, name: "actions.toggle_output_window", icon: "outputs", input: "toggle_output", incompatible: ["toggle_output_windows"] },

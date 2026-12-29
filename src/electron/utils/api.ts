@@ -4,6 +4,7 @@ import OSC from "osc-js"
 import "./oscPatch"
 import { Server, type Socket } from "socket.io"
 import { uid } from "uid"
+import type { ChatMessage, ChatResponse } from "../../types/Chat"
 import { ToMain } from "../../types/IPC/ToMain"
 import { requestToMain, sendToMain } from "../IPC/main"
 import { waitUntilValueIsDefined } from "./helpers"
@@ -66,9 +67,15 @@ function startWebSocket(PORT: number) {
     ioServer.on("connection", connected)
 }
 
+const AUTH_ROOM = "authenticated"
+
 function connected(socket: Socket) {
     log("Client connected.")
     sendToMain(ToMain.WEBSOCKET, "connected")
+
+    if (checkAuth(getAuthToken(socket.handshake.auth, socket.handshake.headers?.authorization, socket.handshake.headers, socket.handshake.query))) {
+        socket.join(AUTH_ROOM)
+    }
 
     socket.on("data", async (data: string | any) => {
         let parsedData
@@ -85,12 +92,14 @@ function connected(socket: Socket) {
             return
         }
 
-        let returnData
+        socket.join(AUTH_ROOM)
+
         if (parsedData.isVariable) {
-            returnData = { isVariable: true, values: (await requestToMain(ToMain.GET_DYNAMIC_VALUES, parsedData.keys || [])) || {} }
-        } else {
-            returnData = await receivedData(parsedData, log)
+            await sendVariables(Array.isArray(parsedData.keys) ? parsedData.keys : [])
+            return
         }
+
+        const returnData = await receivedData(parsedData, log, socket.id)
         if (!returnData) return
 
         safeEmit("data", returnData)
@@ -99,6 +108,29 @@ function connected(socket: Socket) {
     socket.on("disconnect", () => {
         log("Client disconnected.")
     })
+
+    // Coalesce concurrent variable requests per client so a backlog doesn't flood the main window
+    let pendingVariableKeys: Set<string> | null = null
+    async function sendVariables(keys: string[]) {
+        if (pendingVariableKeys) {
+            keys.forEach((k) => pendingVariableKeys!.add(k))
+            return
+        }
+
+        pendingVariableKeys = new Set()
+        try {
+            let nextKeys: string[] | null = keys
+            while (nextKeys && socket.connected) {
+                const values = (await requestToMain(ToMain.GET_DYNAMIC_VALUES, nextKeys)) || {}
+                safeEmit("data", { isVariable: true, values })
+
+                nextKeys = pendingVariableKeys.size ? [...pendingVariableKeys] : null
+                pendingVariableKeys.clear()
+            }
+        } finally {
+            pendingVariableKeys = null
+        }
+    }
 
     function safeEmit(event: string, payload: any) {
         try {
@@ -253,9 +285,11 @@ function convertToType(value: string) {
 
 // DATA
 
-async function receivedData(data: any = {}, log: (...msg: any[]) => void): Promise<any> {
+async function receivedData(data: any = {}, log: (...msg: any[]) => void, socketId?: string): Promise<any> {
     if (!data?.action) return log("Received message from client, but missing 'action' key.", true)
     log(`Received action ${String(data.action)}`)
+
+    if (data.action === "send_chat_message") return handleChatMessage(data, socketId)
 
     const get = data.action.startsWith("get_")
     if (get) data.returnId = uid(5)
@@ -277,6 +311,67 @@ export function apiReturnData(data: any) {
 
     delete data.returnId
     returnDataObj[id] = data
+}
+
+// CHAT
+
+const pendingChatResponses: { [messageId: string]: any } = {}
+const waitingChatResponses = new Set<string>()
+async function handleChatMessage(data: any, socketId?: string) {
+    const messageId = data.id || uid(8)
+    data.id = messageId
+    if (socketId) data.socketId = socketId
+
+    const shouldWait = !socketId && !data.callbackUrl && Array.isArray(data.options) && data.options.length > 0
+    if (shouldWait) waitingChatResponses.add(messageId)
+    sendToMain(ToMain.API_TRIGGER2, data)
+
+    if (!shouldWait) return { id: messageId, status: "received" }
+
+    const response = await waitUntilValueIsDefined(() => pendingChatResponses[messageId], 100, 60000)
+    waitingChatResponses.delete(messageId)
+    delete pendingChatResponses[messageId]
+    return response || { messageId, status: "timeout" }
+}
+
+export async function emitChatResponse(payload: ChatResponse) {
+    if (!payload?.messageId) return
+
+    const { callbackUrl, socketId: _socketId, ...responseData } = payload
+
+    if (waitingChatResponses.has(payload.messageId)) {
+        pendingChatResponses[payload.messageId] = responseData
+    }
+
+    if (ioServer) {
+        try {
+            ioServer.to(AUTH_ROOM).emit("chat_response", responseData)
+        } catch (err) {
+            console.error("WebSocket: Error emitting chat_response:", err)
+        }
+    }
+
+    if (callbackUrl && /^https?:\/\//i.test(callbackUrl)) {
+        try {
+            await fetch(callbackUrl, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(responseData)
+            })
+        } catch (err) {
+            console.error(`REST: Error sending chat response to ${callbackUrl}:`, err)
+        }
+    }
+}
+
+export function emitChatMessage(message: Pick<ChatMessage, "id" | "sender" | "direction" | "text" | "timestamp" | "metadata">) {
+    if (!ioServer) return
+
+    try {
+        ioServer.to(AUTH_ROOM).emit("chat_message", message)
+    } catch (err) {
+        console.error("WebSocket: Error emitting chat_message:", err)
+    }
 }
 
 // CLOSE

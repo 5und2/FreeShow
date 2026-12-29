@@ -178,8 +178,10 @@ function handleUpdate(obj, data, initializing) {
                 const replacerValue = Array.isArray(newValue) ? newValue[currentIndex] : newValue
                 if (subkey) {
                     value[subkey] = replacerValue
+                    if (key === "items" && subkey !== "autoFontSize") delete value.autoFontSize
                     return value
                 }
+                if (key === "items" && replacerValue) delete replacerValue.autoFontSize
                 return replacerValue
             })
             keyData[id][key] = keyData[id][key].filter((a) => a !== undefined)
@@ -353,11 +355,11 @@ async function handleShows(obj, _data, initializing) {
     }
 
     if (!deleting && Object.keys(get(showsCache)).length >= 100) {
-        if (initializing) save()
-        setTimeout(() => {
+        // clear big cache, but save first
+        save().then(() => {
             showsCache.set({})
             activeShow.set(null)
-        }, 2000)
+        })
     }
 
     if (deleting && initializing && get(activeProject)) {
@@ -414,11 +416,20 @@ function handleSlides(obj, data, initializing) {
 
     if (!slides[0]) return
 
-    slides = slides.sort((a, b) => (a.index < b.index ? 1 : -1))
-    if (data.layouts) data.layouts.reverse()
-    if (data.layout?.backgrounds?.[1]) data.layout.backgrounds.reverse()
+    const hasIndices = slides.some((s) => s.index !== undefined)
+    if (hasIndices) {
+        slides = slides.sort((a, b) => (a.index < b.index ? 1 : -1))
+        if (data.layouts) data.layouts.reverse()
+        if (data.layout?.backgrounds?.[1]) data.layout.backgrounds.reverse()
+    }
 
-    slides.forEach((slide, i) => processSlide(slide, i, { deleting, data, showId, layout, ref, index, type }))
+    let insertOffset = 0
+    slides.forEach((slide, i) => {
+        const hasSlideIndex = slide.index !== undefined
+        const isParent = slide.group !== null
+        processSlide(slide, i, { deleting, data, showId, layout, ref, index, type, insertOffset: hasSlideIndex ? 0 : insertOffset })
+        if (!deleting && !hasSlideIndex && isParent) insertOffset++
+    })
 
     if (deleting) {
         if (type === "delete" || type === "delete_group") {
@@ -442,7 +453,7 @@ function handleSlides(obj, data, initializing) {
     else obj.newData = clone(data)
 }
 
-function processSlide(slide, i, { deleting, data, showId, layout, ref, index, type }) {
+function processSlide(slide, i, { deleting, data, showId, layout, ref, index, type, insertOffset = 0 }) {
     let slideId = slide.id
     delete slide.id
     const slideIndex = slide.index ?? index
@@ -453,7 +464,7 @@ function processSlide(slide, i, { deleting, data, showId, layout, ref, index, ty
     }
 
     if (deleting) removeSlideFromLayout(showId, layout, slideId, slideIndex, isParent, type)
-    else addSlideToLayout(slide, slideId, slideIndex, i, showId, layout, ref, data, index, isParent)
+    else addSlideToLayout(slide, slideId, slideIndex, i, showId, layout, ref, data, index, isParent, insertOffset)
 }
 
 function removeSlideFromLayout(showId, layout, slideId, slideIndex, isParent, type) {
@@ -505,7 +516,7 @@ function promoteFirstChildInLayout(layoutSlides, slideId, currentSlide, slides, 
     })
 }
 
-function addSlideToLayout(slide, slideId, slideIndex, i, showId, layout, ref, data, index, isParent) {
+function addSlideToLayout(slide, slideId, slideIndex, i, showId, layout, ref, data, index, isParent, insertOffset = 0) {
     const slideData = clone(slide)
     if (data.addItems === false) slideData.items = []
     _show(showId).slides([slideId]).add([slideData], isParent)
@@ -523,7 +534,7 @@ function addSlideToLayout(slide, slideId, slideIndex, i, showId, layout, ref, da
 
     if (isParent) {
         const refAtIndex = ref[slideIndex - 1]?.parent || ref[slideIndex - 1]
-        const slideLayoutIndex = refAtIndex ? refAtIndex.index + 1 : (slideIndex ?? ref.length)
+        const slideLayoutIndex = (refAtIndex ? refAtIndex.index + 1 : (slideIndex ?? ref.length)) + insertOffset
         _show(showId).layouts([layout]).slides([slideLayoutIndex]).add([layoutValue])
         const updatedRef = _show(showId).layouts([layout]).ref()[0] || []
         index = updatedRef.find((a) => a.id === layoutValue.id)?.layoutIndex ?? index
@@ -535,6 +546,16 @@ function addSlideToLayout(slide, slideId, slideIndex, i, showId, layout, ref, da
             if (oldIndex < 0) oldIndex = newChildren.length
             newChildren = addToPos(newChildren, [slideId], oldIndex)
             _show(showId).slides([parent.id]).set({ key: "children", value: newChildren })
+
+            showsCache.update((a) => {
+                if (!a[showId]?.layouts?.[layout]?.slides?.[parent.index]) return a
+                if (!a[showId].layouts[layout].slides[parent.index].children) a[showId].layouts[layout].slides[parent.index].children = {}
+
+                const newLayoutValue = clone(layoutValue)
+                delete newLayoutValue.id
+                a[showId].layouts[layout].slides[parent.index].children![slideId] = newLayoutValue
+                return a
+            })
         } else {
             _show(showId).slides([slideId]).set({ key: "group", value: "" })
             _show(showId)
@@ -614,7 +635,10 @@ function handleTemplate(obj, data, initializing) {
         if (template?.settings?.firstSlideTemplate && template?.settings?.createFirstSlide && !slideId) {
             const layout = data.remember.layout || show.settings?.activeLayout
             const firstSlide = show.slides[show.layouts?.[layout]?.slides?.[0]?.id]
-            const firstSlideHasText = firstSlide?.items?.some((item) => getItemText(item).trim())
+            const firstSlideHasText = firstSlide?.items?.some((item) => {
+                const text = getItemText(item)
+                return !text.includes("{") && text.trim()
+            })
 
             if (!firstSlide || firstSlideHasText) {
                 const id = uid()

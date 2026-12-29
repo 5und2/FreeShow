@@ -178,7 +178,8 @@ export const textSections: { [key: string]: EditBoxSection } = {
                         options: [
                             { label: "edit.uppercase", value: "uppercase", style: "text-transform: uppercase;" },
                             { label: "edit.lowercase", value: "lowercase", style: "text-transform: lowercase;" },
-                            { label: "edit.capitalize", value: "capitalize", style: "text-transform: capitalize;" }
+                            { label: "edit.capitalize", value: "capitalize-line", style: "text-transform: capitalize;" },
+                            { label: "edit.capitalize_each_word", value: "capitalize", style: "text-transform: capitalize;" }
                         ],
                         allowEmpty: true
                     }
@@ -328,13 +329,30 @@ function getCroppingRowsPercentage() {
 const mediaSections: { [key: string]: EditBoxSection } = {
     default: {
         inputs: splitIntoRows([
+            {
+                id: "mediaType",
+                type: "dropdown",
+                value: "file",
+                values: {
+                    label: "sort.type",
+                    defaultValue: "file",
+                    options: [
+                        { value: "file", label: "titlebar.file" },
+                        { value: "input", label: "midi.input" }
+                    ]
+                }
+            },
             { id: "src", type: "media", value: "", values: { label: "items.media" } },
+            { id: "device", type: "popup", value: "", values: { label: "popup.choose_media_input", icon: "camera", popupId: "choose_media_input" } },
             { id: "fit", type: "dropdown", value: "contain", values: { label: "media.fit", defaultValue: "contain", options: mediaFitOptions } },
             // { name: "popup.media_fit", id: "fit", input: "popup", popup: "media_fit" }, // WIP
             { id: "blend", type: "dropdown", value: "normal", values: { label: "media.blend", defaultValue: "normal", options: mediaBlendOptions } },
-            { id: "muted", type: "checkbox", value: false, values: { label: "actions.mute" } }, // , hidden: true
+            // { id: "muted", type: "checkbox", value: false, values: { label: "actions.mute" } }, // not needed anymore when we have volume
             { id: "loop", type: "checkbox", value: true, values: { label: "media._loop" } },
+            { id: "volume", type: "number", value: 1, multiplier: 100, values: { label: "media.volume", min: 0, max: 125, defaultValue: 100, showSlider: true } },
             { id: "speed", type: "number", value: 1, values: { label: "media.speed", defaultValue: 1, step: 0.1, min: 0.1, max: 15, showSlider: true } },
+            { id: "fromTime", type: "number", value: 0, values: { label: "inputs.start", max: 100000, showSlider: true } },
+            { id: "toTime", type: "number", value: 0, values: { label: "inputs.end", max: 100000, showSlider: true } },
             { id: "flipped", type: "checkbox", value: false, values: { label: "media.flip_horizontally" } },
             { id: "flippedY", type: "checkbox", value: false, values: { label: "media.flip_vertically" } }
         ])
@@ -346,6 +364,7 @@ const mediaSections: { [key: string]: EditBoxSection } = {
         inputs: filterSection
     }
 }
+// DEPRECATED in 1.6.8 (use media item with mediaType: "input")
 const cameraSections: { [key: string]: EditBoxSection } = {
     default: {
         inputs: splitIntoRows([
@@ -416,6 +435,7 @@ export const itemBoxes: Box2 = {
         icon: "image",
         sections: mediaSections
     },
+    // DEPRECATED in 1.6.8
     camera: {
         icon: "camera",
         sections: cameraSections
@@ -632,7 +652,29 @@ export const itemBoxes: Box2 = {
                                 options: [
                                     { value: "bars", label: "Lines" },
                                     { value: "particles", label: "Particles" },
-                                    { value: "kaleidoscope", label: "Kaleidoscope" }
+                                    { value: "kaleidoscope", label: "Kaleidoscope" },
+                                    { value: "aurora", label: "Aurora" },
+                                    { value: "horizon", label: "Horizon" },
+                                    { value: "orbit", label: "Orbit" },
+                                    { value: "soft-spectrum", label: "Soft spectrum" }
+                                ]
+                            }
+                        }
+                    ],
+                    [
+                        {
+                            id: "visualizer.palette",
+                            type: "dropdown",
+                            value: "ocean",
+                            hidden: true,
+                            values: {
+                                label: "Palette",
+                                defaultValue: "ocean",
+                                options: [
+                                    { value: "ocean", label: "Ocean" },
+                                    { value: "violet", label: "Violet" },
+                                    { value: "ember", label: "Ember" },
+                                    { value: "forest", label: "Forest" }
                                 ]
                             }
                         }
@@ -677,10 +719,35 @@ export const itemBoxes: Box2 = {
             }
         }
     },
+    chat: {
+        icon: "message",
+        sections: {
+            default: {
+                inputs: splitIntoRows([
+                    { id: "chat.name", type: "text", value: "Stage", values: { label: "inputs.name" } }
+                ])
+            }
+        }
+    },
     icon: {
         icon: "star",
         sections: {
             default: { inputs: [[{ id: "style", key: "color", type: "color", value: "", values: { label: "edit.color", allowOpacity: true, allowEmpty: true } }]] },
+            shadow: {
+                expandAutoValue: {
+                    "text-shadow": "0 0 5px rgb(0 0 0 / 0.5)"
+                },
+                inputs: [
+                    [
+                        { id: "style", key: "text-shadow", valueIndex: 2, type: "number", value: 0, extension: "px", values: { label: "edit.blur", style: "flex: 4;" } },
+                        { id: "style", key: "text-shadow", valueIndex: 3, type: "color", value: "#000000", values: { label: "edit.color", allowOpacity: true, noLabel: true, style: "flex: 1;" } }
+                    ],
+                    [
+                        { id: "style", key: "text-shadow", valueIndex: 0, type: "number", value: 0, extension: "px", values: { label: "edit.offsetX", min: -1000 } },
+                        { id: "style", key: "text-shadow", valueIndex: 1, type: "number", value: 0, extension: "px", values: { label: "edit.offsetY", min: -1000 } }
+                    ]
+                ]
+            },
             special: {
                 inputs: [[{ id: "button.press", type: "dropdown", value: "", values: { label: "edit.press_action", options: "actions", allowEmpty: true } }], [{ id: "button.release", type: "dropdown", value: "", values: { label: "edit.release_action", options: "actions", allowEmpty: true } }]]
             }

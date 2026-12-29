@@ -1,6 +1,6 @@
 /* eslint no-shadow: 0 */
 
-import { get } from "svelte/store"
+import { get, type Writable } from "svelte/store"
 import { uid } from "uid"
 import type { History } from "../../../types/History"
 import { Main } from "../../../types/IPC/Main"
@@ -8,7 +8,7 @@ import type { DropData, Selected } from "../../../types/Main"
 import type { Item, Slide, SlideAction } from "../../../types/Show"
 import { sendMain } from "../../IPC/main"
 import { changeLayout, changeSlideGroups } from "../../show/slides"
-import { activeDrawerTab, activeEdit, activePage, activePopup, activeProject, activeShow, alertMessage, audioFolders, audioPlaylists, audioStreams, drawerTabsData, editingProjectTemplate, effectsLibrary, media, mediaFolders, overlays, playerVideos, projects, projectTemplates, scenes, scriptureSettings, shows, showsCache, slidesOptions, templates, timers } from "../../stores"
+import { actions, actionTags, activeDrawerTab, activeEdit, activePage, activePopup, activeProject, activeShow, alertMessage, audioFolders, audioPlaylists, audioStreams, drawerTabsData, editingProjectTemplate, effectsLibrary, media, mediaFolders, overlays, playerVideos, projects, projectTemplates, refreshEditSlide, scenes, scriptureSettings, shows, showsCache, slidesOptions, templates, timers, timerTags, variables, variableTags } from "../../stores"
 import { newToast } from "../../utils/common"
 import { getAccess } from "../../utils/profile"
 import { audioExtensions, imageExtensions, mediaExtensions, presentationExtensions, videoExtensions } from "../../values/extensions"
@@ -23,6 +23,7 @@ import { projectDropFolders } from "./drop"
 import { history, historyAwait } from "./history"
 import { downloadOnlineMedia, getExtension, getFileName, getMediaLayerType, getMediaStyle, getMediaType, removeExtension } from "./media"
 import { addToPos, getIndexes, mover } from "./mover"
+import { updateActiveSceneOutputs } from "./output"
 import { getLayoutRef } from "./show"
 import { getVariableNameId } from "./showActions"
 import { _show } from "./shows"
@@ -34,7 +35,7 @@ function getId(drag: Selected): string {
     if (drag.id === "files" && getMediaType(extension) === "audio") return "audio"
     if (drag.id === "show" && drag.data[0]?.type === "audio") return "audio"
     if (drag.id === "effect") return "overlay"
-    if ((drag.id === "show" && ["media", "image", "video"].includes(drag.data[0]?.type)) || drag.id === "media" || drag.id === "files" || drag.id === "camera" || drag.id === "screen" || drag.id === "ndi" || drag.id === "omt" || drag.id === "blackmagic" || drag.id === "player" || (drag.id === "urls" && (drag.data?.[0]?.includes?.("youtube.com") || drag.data?.[0]?.includes?.("youtu.be") || drag.data?.[0]?.includes?.("vimeo.com")))) return "media"
+    if ((drag.id === "show" && ["media", "image", "video"].includes(drag.data[0]?.type)) || drag.id === "media" || drag.id === "files" || drag.id === "camera" || drag.id === "screen" || drag.id === "ndi" || drag.id === "omt" || drag.id === "blackmagic" || drag.id === "vdo" || drag.id === "player" || (drag.id === "urls" && (drag.data?.[0]?.includes?.("youtube.com") || drag.data?.[0]?.includes?.("youtu.be") || drag.data?.[0]?.includes?.("vimeo.com")))) return "media"
     // if (drag.id === "audio") return "audio"
     // if (drag.id === "global_group") return "global_group"
     return drag.id || id
@@ -199,12 +200,12 @@ export const dropActions = {
                     if (url.includes("youtube.com") || url.includes("youtu.be")) {
                         const id = trimPlayerId(url, "youtube")
                         const name = (await getYouTubeData(id)).name
-                        return { id: "-", type: "player", data: { type: "youtube", id, name } }
+                        return { id: uid(5), type: "player", data: { type: "youtube", id, name } }
                     }
                     if (url.includes("vimeo.com")) {
                         const id = trimPlayerId(url, "vimeo")
                         const name = (await getVimeoData(id)).name
-                        return { id: "-", type: "player", data: { type: "vimeo", id, name } }
+                        return { id: uid(5), type: "player", data: { type: "vimeo", id, name } }
                     }
 
                     return { id: url, type: "url" }
@@ -224,7 +225,7 @@ export const dropActions = {
                 const playerData = get(playerVideos)[a] || {}
                 return { id: a, type: "player", data: { type: playerData.type, id: playerData.id, name: playerData.name } }
             })
-        } else if (drag.id === "camera" || drag.id === "screen" || drag.id === "ndi" || drag.id === "omt" || drag.id === "blackmagic") {
+        } else if (drag.id === "camera" || drag.id === "screen" || drag.id === "ndi" || drag.id === "omt" || drag.id === "blackmagic" || drag.id === "vdo") {
             data = data.map((a) => ({ id: a.id, name: a.name, type: a.type || drag.id, data: { groupId: a.cameraGroup } }))
         } else if (drag.id === "scripture") {
             const biblesContent = await getActiveScripturesContent()
@@ -465,6 +466,25 @@ export const dropActions = {
             // return history
         }
 
+        // function tags (actions, timers, variables)
+        const tagStores: Record<string, { store: Writable<Record<string, { tags?: string[] }>>; tags: Writable<Record<string, unknown>> }> = {
+            action: { store: actions, tags: actionTags },
+            global_timer: { store: timers, tags: timerTags },
+            variable: { store: variables, tags: variableTags }
+        }
+        const tagTarget = drag.id ? tagStores[drag.id] : null
+        if (tagTarget && get(tagTarget.tags)[drop.data]) {
+            tagTarget.store.update((a) => {
+                drag.data.forEach(({ id }) => {
+                    if (!a[id]) return
+                    const tags = a[id].tags || []
+                    if (!tags.includes(drop.data)) a[id].tags = [...tags, drop.data]
+                })
+                return a
+            })
+            return
+        }
+
         return
     },
     templates: ({ drag, drop }: Data) => {
@@ -491,11 +511,16 @@ export const dropActions = {
             const slide = ref.type === "child" ? slides[ref.parent!.id] : slides[ref.id]
             const activeTab: string | null = get(drawerTabsData)[get(activeDrawerTab)]?.activeSubTab
 
+            const items = clone(slides[ref.id].items || []).map((item: Item) => {
+                delete item.autoFontSize
+                return item
+            })
+
             const data = {
                 name: slide.group || "",
                 color: slide.color || "",
                 category: activeTab === "all" || activeTab === "unlabeled" ? null : activeTab,
-                items: slides[ref.id].items
+                items
             }
             history({ id: "UPDATE", newData: { data }, location: { page: "drawer", id: drop.id.slice(0, -1) } })
         })
@@ -510,7 +535,7 @@ export const dropActions = {
                 if (isStage) addStageItem("media", { src })
                 else addItem("media", null, { src })
             })
-        } else if (drag.id === "camera" || drag.id === "screen" || drag.id === "ndi" || drag.id === "omt" || drag.id === "blackmagic") {
+        } else if (drag.id === "camera" || drag.id === "screen" || drag.id === "ndi" || drag.id === "omt" || drag.id === "blackmagic" || drag.id === "vdo") {
             drag.data.forEach((device) => {
                 const deviceData = {
                     id: device.id,
@@ -518,8 +543,8 @@ export const dropActions = {
                     type: device.type || drag.id,
                     group: device.cameraGroup || device.group || ""
                 }
-                // if (isStage) addStageItem("camera", { device: deviceData })
-                addItem("camera", null, { device: deviceData })
+                // if (isStage) addStageItem("media", { mediaType: "input", device: deviceData })
+                addItem("media", null, { mediaType: "input", device: deviceData })
             })
         } else if (drag.id === "global_timer") {
             drag.data.forEach((a) => {
@@ -532,6 +557,12 @@ export const dropActions = {
                 if (!name) return
                 // if (isStage) addStageItem("text", {}, `{$${name}}`)
                 addItem("text", null, {}, `{$${name}}`)
+            })
+        } else if (drag.id === "player") {
+            drag.data.forEach((id) => {
+                const player = get(playerVideos)[id]
+                if (player?.type !== "website" || !player.id) return
+                addItem("web", null, { src: player.id })
             })
         }
     },
@@ -577,6 +608,37 @@ export const dropActions = {
             })
             return effects
         })
+    },
+    scenes: ({ drag, drop }: Data, history: History) => {
+        const sceneId = drop.data?.id || (typeof drop.data === "string" ? drop.data : "") || (get(activePage) === "edit" && get(activeEdit).type === "scene" ? get(activeEdit).id || "" : "")
+        const scene = get(scenes)[sceneId]
+        if (!scene) return
+
+        let key: "overlays" | "media" | null = null
+        let value: any = null
+
+        if (drag.id === "overlay") {
+            const newOverlays = (Array.isArray(drag.data) ? drag.data : [drag.data]).filter((id) => typeof id === "string" && get(overlays)[id])
+            if (!newOverlays.length) return
+            key = "overlays"
+            value = removeDuplicates([...(scene.content?.overlays || []), ...newOverlays])
+        } else if (["camera", "screen", "ndi", "omt", "blackmagic", "vdo"].includes(drag.id || "") && drag.data?.[0]) {
+            const item = drag.data[0]
+            key = "media"
+            value = { id: item.id || "", name: item.name || "", type: item.type || drag.id, group: item.group || item.cameraGroup || "" }
+        }
+
+        if (!key || value === null) return
+
+        history.id = "UPDATE"
+        history.newData = { key: "content", data: { ...clone(scene.content || {}), [key]: value } }
+        history.oldData = { id: sceneId }
+        history.location = { page: "drawer", id: "scene_key", override: `content_${key}_${sceneId}` }
+
+        updateActiveSceneOutputs(sceneId)
+        refreshEditSlide.set(true)
+
+        return history
     }
 }
 
@@ -650,6 +712,7 @@ const slideDrop = {
         else if (drag.id === "ndi") data[0].type = "ndi"
         else if (drag.id === "omt") data[0].type = "omt"
         else if (drag.id === "blackmagic") data[0].type = "blackmagic"
+        else if (drag.id === "vdo") data[0].type = "vdo"
         else if (drag.id === "player") {
             data = data.map((id: string) => {
                 const playerData = get(playerVideos)[id] || {}
@@ -693,7 +756,7 @@ const slideDrop = {
         if (drag.id === "files" && drop.index !== undefined) center = true
 
         // videos are probably not meant to be background if they are added in bulk
-        const shouldBeForeground = data.length > 1 && !center
+        const shouldBeStandalone = data.length > 1 && !center
 
         data = data.map((a) => {
             const path = a.path || a.id
@@ -703,17 +766,20 @@ const slideDrop = {
             delete a.id
 
             // "background" by default
-            let backgroundData = { muted: true, loop: true }
+            let backgroundData: any = { muted: true, loop: true }
             if (a.type === "player") {
                 backgroundData = { muted: false, loop: false }
             } else {
                 const mediaStyle = getMediaStyle(get(media)[path], undefined)
-                let type = getMediaLayerType(path, mediaStyle) || (shouldBeForeground ? "foreground" : "background")
+                let type = getMediaLayerType(path, mediaStyle) || (shouldBeStandalone ? "foreground" : "background")
                 if (a.contentProvider) type = "foreground"
-                if (type === "foreground") backgroundData = { muted: false, loop: false }
+                if (type === "foreground") {
+                    if (a.type === "video") backgroundData = { muted: false, loop: false, videoType: "foreground" }
+                    else backgroundData = { videoType: "foreground" }
+                }
             }
 
-            return { ...a, path, ...(a.type === "video" || a.type === "player" ? backgroundData : {}) }
+            return { ...a, path, ...(a.type === "video" || a.type === "player" ? backgroundData : backgroundData.videoType === "foreground" ? { videoType: "foreground" } : {}) }
         })
 
         if (center) {

@@ -3,7 +3,7 @@
     import type { Unsubscriber } from "svelte/store"
     import type { Output } from "../../../../types/Output"
     import type { MediaType, ShowType } from "../../../../types/Show"
-    import { activeFocus, activeShow, focusMode, outLocked, playerVideos } from "../../../stores"
+    import { activeEdit, activeFocus, activeShow, focusMode, outLocked, playerVideos } from "../../../stores"
     import { triggerClickOnEnterSpace } from "../../../utils/clickable"
     import { translateText } from "../../../utils/language"
     import Icon from "../../helpers/Icon.svelte"
@@ -22,14 +22,19 @@
 
     let videoData = { duration: 0, paused: true, loop: false, muted: false }
     let videoTime = 0
+    let isLive = false
 
     // reset
-    $: if (path) videoTime = 0
+    $: if (path) {
+        videoTime = 0
+        isLive = false
+    }
 
     $: background = currentOutput?.out?.background
     $: path = background?.path || background?.id
     $: type = background?.type || "image"
     if (path && !type) type = getMediaType(getExtension(path)) as MediaType
+    $: isVideo = type === "video" || (type === "player" && $playerVideos[path || ""]?.type !== "website")
 
     // LISTENER
 
@@ -41,14 +46,17 @@
             unsubscriber = null
         }
 
-        if (!path || (type !== "video" && type !== "player")) return
+        if (!path || !isVideo) return
 
         // interpolate video time (so slider updates more smoothly) / slider step is 1 anyway
         // const interpolator = new TimeInterpolator((time) => videoTime = time)
 
         unsubscriber = videoSync(path, outputId, (data) => {
             videoTime = data.currentTime || 0
+
+            videoData = videoData || { duration: 0, paused: true, loop: false, muted: false }
             if (data.duration && Number.isFinite(data.duration)) videoData.duration = data.duration
+            isLive = !!data.isLive
             videoData.paused = data.paused
             videoData.loop = data.loop
             videoData.muted = data.muted
@@ -90,6 +98,10 @@
     function openPreview() {
         if (!background || !path) return
 
+        if (type === "video" || type === "image" || type === "media") {
+            activeEdit.set({ id: path, type: "media", items: [] })
+        }
+
         if ($focusMode) activeFocus.set({ id: path, type: type as ShowType })
         else activeShow.set({ id: path, type: type as ShowType })
     }
@@ -110,8 +122,8 @@
 {#if background}
     {#if big}
         <!--  -->
-        {#if type === "video" || background?.type === "player"}
-            <FloatingInputs side="center" style="width: 80%;">
+        {#if isVideo}
+            <FloatingInputs side="center" style="width: calc(100% - 24px);">
                 <MaterialButton title={videoData.paused ? "media.play" : "media.pause"} disabled={$outLocked} on:click={playPause}>
                     <Icon id={videoData.paused ? "play" : "pause"} white={videoData.paused} size={1.5} />
                 </MaterialButton>
@@ -120,24 +132,26 @@
 
                 <VideoSlider {outputId} {path} disabled={$outLocked} bind:videoData bind:videoTime bind:changeValue big />
 
-                <div class="divider" />
+                {#if !isLive}
+                    <div class="divider" />
 
-                <MaterialButton
-                    title="media.back10"
-                    on:click={() => {
-                        changeValue = Math.max(videoTime - 10, 0.01)
-                    }}
-                >
-                    <Icon id="back_10" white size={1.3} />
-                </MaterialButton>
-                <MaterialButton
-                    title="media.forward10"
-                    on:click={() => {
-                        changeValue = Math.min(videoTime + 10, videoData.duration - 0.1)
-                    }}
-                >
-                    <Icon id="forward_10" white size={1.3} />
-                </MaterialButton>
+                    <MaterialButton
+                        title="media.back10"
+                        on:click={() => {
+                            changeValue = Math.max(videoTime - 10, 0.01)
+                        }}
+                    >
+                        <Icon id="back_10" white size={1.3} />
+                    </MaterialButton>
+                    <MaterialButton
+                        title="media.forward10"
+                        on:click={() => {
+                            changeValue = Math.min(videoTime + 10, Math.max(0, videoData.duration - 0.1))
+                        }}
+                    >
+                        <Icon id="forward_10" white size={1.3} />
+                    </MaterialButton>
+                {/if}
 
                 <div class="divider" />
 
@@ -159,7 +173,7 @@
             {/if}
         </span>
 
-        {#if type === "video" || background?.type === "player"}
+        {#if isVideo}
             <span class="group">
                 <Button center title={translateText(videoData.paused ? "media.play" : "media.pause")} disabled={$outLocked} on:click={playPause}>
                     <Icon id={videoData.paused ? "play" : "pause"} white={videoData.paused} size={1.2} />
@@ -167,15 +181,17 @@
 
                 <VideoSlider {outputId} {path} disabled={$outLocked} bind:videoData bind:videoTime bind:changeValue />
 
-                <Button
-                    center
-                    title={translateText("media.forward10")}
-                    on:click={() => {
-                        changeValue = Math.min(videoTime + 10, videoData.duration - 0.1)
-                    }}
-                >
-                    <Icon id="forward_10" white size={1.2} />
-                </Button>
+                {#if !isLive}
+                    <Button
+                        center
+                        title={translateText("media.forward10")}
+                        on:click={() => {
+                            changeValue = Math.min(videoTime + 10, Math.max(0, videoData.duration - 0.1))
+                        }}
+                    >
+                        <Icon id="forward_10" white size={1.2} />
+                    </Button>
+                {/if}
                 <Button center title={translateText("media._loop" + (videoData.loop ? ": settings.enabled" : ""))} on:click={toggleLoop}>
                     <Icon id="loop" white={!videoData.loop} size={1.2} />
                 </Button>

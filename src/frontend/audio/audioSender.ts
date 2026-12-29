@@ -2,7 +2,7 @@ import { get } from "svelte/store"
 import { AUDIO } from "../../types/Channels"
 import { keysToID } from "../components/helpers/array"
 import { getFirstActiveOutput } from "../components/helpers/output"
-import { audioRouting, currentWindow, disabledServers, outputs, serverData, special } from "../stores"
+import { audioRouting, currentWindow, activeRecording, disabledServers, outputs, serverData, special } from "../stores"
 import { send } from "../utils/request"
 
 export class AudioSender {
@@ -252,10 +252,17 @@ export class AudioSender {
             }
         }
 
+        const rec = get(activeRecording)
+        if (rec?.outputs) {
+            for (const id of Object.keys(rec.outputs)) targets.add(id)
+        } else if (rec?.outputId) {
+            targets.add(rec.outputId)
+        }
+
         const rawOutputs = keysToID(get(outputs) || {})
         for (let i = 0; i < rawOutputs.length; i++) {
             const out = rawOutputs[i]
-            const networkOutput = out.ndi || out.blackmagic || out.webrtcData?.streaming || out.rtmpData?.streaming
+            const networkOutput = out.ndi || out.omt || out.blackmagic || out.webrtcData?.streaming || out.rtmpData?.streaming
             if (out?.enabled && networkOutput) targets.add(out.id)
         }
 
@@ -345,10 +352,12 @@ export class AudioSender {
             }
         }
 
+        if (get(activeRecording)?.isOutput) return true;
+
         const outputList = keysToID(get(outputs) || {})
         for (let i = 0; i < outputList.length; i++) {
             const a = outputList[i]
-            const networkOutput = a.ndi || a.blackmagic || a.webrtcData?.streaming || a.rtmpData?.streaming
+            const networkOutput = a.ndi || a.omt || a.blackmagic || a.webrtcData?.streaming || a.rtmpData?.streaming
             if (a?.enabled && networkOutput) return true
         }
 

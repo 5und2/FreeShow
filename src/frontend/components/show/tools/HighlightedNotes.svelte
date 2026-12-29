@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { createEventDispatcher } from "svelte"
+    import { afterUpdate, createEventDispatcher } from "svelte"
     import { translateText } from "../../../utils/language"
     import { groups } from "../../../stores"
     import { getGlobalGroup } from "../../helpers/show"
@@ -13,8 +13,19 @@
     const dispatch = createEventDispatcher()
     let timeout: NodeJS.Timeout | null = null
     let backdropEl: HTMLDivElement
+    let textareaEl: HTMLTextAreaElement
+
+    function syncScroll() {
+        if (backdropEl && textareaEl) {
+            backdropEl.scrollTop = textareaEl.scrollTop
+            backdropEl.scrollLeft = textareaEl.scrollLeft
+        }
+    }
+
+    afterUpdate(syncScroll)
 
     function input() {
+        syncScroll()
         if (timeout) return
         timeout = setTimeout(() => {
             dispatch("edit", value)
@@ -23,21 +34,15 @@
     }
 
     function change() {
+        syncScroll()
         setTimeout(() => dispatch("change", value))
-    }
-
-    function handleScroll(e: any) {
-        if (backdropEl) {
-            backdropEl.scrollTop = e.target.scrollTop
-            backdropEl.scrollLeft = e.target.scrollLeft
-        }
     }
 
     $: highlightedText = getHighlighted(value, $groups)
 
     function getHighlighted(val: string, currentGroups: any) {
         if (!val) return ""
-        let escaped = val.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+        let escaped = val.replace(/\r\n?/g, "\n").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
 
         // Highlight brackets [] and curly braces {} with faded brackets and colored inner text
         escaped = escaped.replace(/(\[|\{)([^\]\}]*)(\]|\})/g, (_match, openSymbol, innerText, closeSymbol) => {
@@ -50,7 +55,7 @@
         })
 
         if (escaped.endsWith("\n")) {
-            escaped += " "
+            escaped += "\n"
         }
         return escaped
     }
@@ -62,7 +67,7 @@
             {@html highlightedText}
         </div>
     </div>
-    <textarea placeholder={placeholder || translateText("empty.text...")} class="edit {$$props.class}" rows={lines} style={$$props.style || ""} bind:value on:input={input} on:change={change} on:keydown on:scroll={handleScroll} {disabled} {autofocus} />
+    <textarea bind:this={textareaEl} placeholder={placeholder || translateText("empty.text...")} class="edit {$$props.class}" rows={lines} style={$$props.style || ""} bind:value on:input={input} on:change={change} on:paste={() => requestAnimationFrame(syncScroll)} on:keydown on:keyup={syncScroll} on:click={syncScroll} on:scroll={syncScroll} {disabled} {autofocus} />
 </div>
 
 <style>
@@ -83,12 +88,14 @@
         pointer-events: none;
         overflow-y: auto;
         overflow-x: hidden;
+        scrollbar-gutter: stable;
         z-index: 1;
-        scrollbar-width: none;
     }
 
-    .backdrop::-webkit-scrollbar {
-        display: none;
+    .backdrop::-webkit-scrollbar-track,
+    .backdrop::-webkit-scrollbar-corner,
+    .backdrop::-webkit-scrollbar-thumb {
+        background: transparent;
     }
 
     .highlight-overlay {
@@ -101,8 +108,11 @@
         color: inherit;
         font-family: inherit;
         font-size: inherit;
-        line-height: inherit;
+        line-height: 1.35;
+        letter-spacing: normal;
         padding: 10px;
+        margin: 0;
+        border: 0;
     }
 
     .edit {
@@ -111,16 +121,23 @@
         height: 100%;
         width: 100%;
         padding: 10px;
+        margin: 0;
+        border: 0;
         outline: none;
-        border: none;
         color: transparent;
         caret-color: var(--text, white);
         font-size: inherit;
         font-family: inherit;
+        line-height: 1.35;
+        letter-spacing: normal;
+        word-wrap: break-word;
+        word-break: break-word;
+        white-space: pre-wrap;
         background-color: transparent;
         resize: none;
         box-sizing: border-box;
         overflow-y: auto;
+        scrollbar-gutter: stable;
     }
 
     .edit::selection {

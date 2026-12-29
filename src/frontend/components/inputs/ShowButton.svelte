@@ -86,6 +86,8 @@
                 //     subicon = type
             } else if (type === "effect") {
                 iconID = "effects"
+            } else if (type === "player" && ($playerVideos[id]?.type === "website" || show.data?.type === "website")) {
+                iconID = "web"
             }
             // else if (type === "player") iconID = "live"
             else iconID = type
@@ -113,7 +115,9 @@
         if ($focusMode) {
             let inProject = $projects[$activeProject || ""]?.shows?.find((p) => p.id === id)
             if (inProject) {
-                activeFocus.set({ id, index: pos ?? undefined, type })
+                let focusData: any = { id, index: pos ?? undefined, type }
+                if (type === "player") focusData.data = show.data
+                activeFocus.set(focusData)
                 return
             } else {
                 focusMode.set(false)
@@ -123,6 +127,7 @@
         if (pos !== null) {
             newShow.index = pos
             if (type === "audio") newShow.name = show.name
+            else if (type === "player") newShow.data = show.data
             else if (type === "show") {
                 // async waiting for show to load
                 setTimeout(async () => {
@@ -158,21 +163,21 @@
 
             setOutput("slide", { id, layout: $showsCache[id].settings.activeLayout, index: firstEnabledIndex })
         } else if (type === "image" || type === "video") {
-            let outputStyle = $styles[currentOutput.style || ""]
-            const mediaData = $media[id] || {}
-            const mediaStyle = getMediaStyle(mediaData, outputStyle)
-
-            const videoType = getMediaLayerType(id, mediaStyle)
-            const shouldLoop = videoType === "background" ? show.loop || true : false
-            const shouldBeMuted = videoType === "background" ? show.muted || true : false
-
             const located = await getMedia(id)
             if (!located) return
 
-            let out = { path: located.path, muted: shouldBeMuted, loop: shouldLoop, startAt: 0, type, ...mediaStyle }
+            const outputStyle = $styles[currentOutput.style || ""]
+            const mediaData = $media[located.path] || $media[id] || located.data || {}
+            const mediaStyle = getMediaStyle(mediaData, outputStyle)
 
-            // clear slide
-            if (videoType === "foreground" || (videoType !== "background" && (type === "image" || !shouldLoop))) clearSlide()
+            const videoType = getMediaLayerType(located.path, mediaStyle)
+            const shouldLoop = typeof show.loop === "boolean" ? show.loop : videoType === "background"
+            const shouldBeMuted = typeof show.muted === "boolean" ? show.muted : videoType === "background"
+
+            const isStandalone = videoType === "foreground" || (videoType !== "background" && (type === "image" || !shouldLoop))
+            if (isStandalone) clearSlide(true)
+
+            const out = { path: located.path, muted: shouldBeMuted, loop: shouldLoop, startAt: 0, type, ...mediaStyle, fit: mediaData.fit || "", isStandalone }
 
             setOutput("background", out)
         } else if (type === "pdf") {
@@ -236,6 +241,10 @@
 
         if (type === "player") {
             const player = $playerVideos[id] || show.data
+            if (player?.type === "website") {
+                thumbnailPath = player.thumbnail || ""
+                return
+            }
             if (player?.type === "youtube") {
                 thumbnailPath = `https://i.ytimg.com/vi/${player.id}/sddefault.jpg`
                 return
@@ -260,11 +269,12 @@
 
     // placeholder title with index
     // $: showTemplateName = type === "show_placeholder" ? `${translateText("new.placeholder: formats.show")} ${index !== null ? ($editingProjectTemplate ? $projectTemplates[$editingProjectTemplate] : $projects[$activeProject || ""])?.shows?.reduce((c, show, i) => (show.type === "show_placeholder" && i < index ? c + 1 : c), 1) : ""}` : ""
-    $: showTemplateName = type === "show_placeholder" ? (show.name && show.name !== "—" ? show.name : translateText("new.placeholder")) : ""
+    $: showPlaceholderShowName = type === "show_placeholder" && show.data?.showId ? $shows[show.data.showId]?.name || "" : ""
+    $: showTemplateName = type === "show_placeholder" ? (show.name && show.name !== "—" ? show.name : translateText("new.placeholder")) + (showPlaceholderShowName ? ` (${showPlaceholderShowName})` : "") : ""
 </script>
 
 <div id="show_{id}" class="main" class:isProject class:played={show.played}>
-    <MaterialButton on:click={click} on:dblclick={doubleClick} {isActive} showOutline={outline} class="context {$$props.class}{readOnly ? '_readonly' : ''}" style="font-weight: normal;--outline-color: {activeOutput || 'var(--secondary)'};{$notFound.show?.includes(id) ? 'background-color: rgb(255 0 0 / 0.2);' : ''}{$$props.style || ''}" tab>
+    <MaterialButton on:click={click} on:dblclick={doubleClick} {isActive} showOutline={outline} class="context {$$props.class}{readOnly ? '_readonly' : ''}" style="font-weight: normal;--outline-color: {activeOutput || 'var(--secondary)'};{$notFound.show?.includes(id) && isProject ? 'background-color: rgb(255 0 0 / 0.2);' : ''}{$$props.style || ''}" tab>
         <div class="row" style={type === "show_placeholder" ? "font-style: italic;" : ""}>
             <span class="cell" style={isProject ? `width: 100%;max-width: ${show.layoutInfo?.name || show.scheduleLength ? 92 : 100}%;` : `width: 75%;min-width: 120px;max-width: calc(100% ${showNumber ? "- var(--number-width)" : ""} - var(--modified-width, 0px));`}>
                 <div class="icon" class:isMedia style="position: relative;">
@@ -284,7 +294,7 @@
                     {/if}
                 </div>
 
-                <HiddenInput value={type === "show_placeholder" ? showTemplateName : newName} id={index !== null ? "show_" + id + "#" + index : "show_drawer_" + id} on:edit={rename} bind:edit={editActive} allowEmpty={false} allowEdit={!readOnly && ((type === "show_placeholder" && !!$editingProjectTemplate) || !show.type || show.type === "show")} />
+                <HiddenInput value={type === "show_placeholder" ? (editActive ? show.name || "" : showTemplateName) : newName} id={index !== null ? "show_" + id + "#" + index : "show_drawer_" + id} on:edit={rename} bind:edit={editActive} allowEmpty={false} allowEdit={!readOnly && ((type === "show_placeholder" && !!$editingProjectTemplate) || !show.type || show.type === "show")} />
 
                 {#if isProject}
                     {#if show.layoutInfo?.name}

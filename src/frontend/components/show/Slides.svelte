@@ -57,6 +57,7 @@
             Object.entries(currentShow.layouts || {}).forEach(([layoutId, layout]) => {
                 if (Array.isArray(layout.slides)) {
                     layout.slides.forEach((slide, i) => {
+                        if (!slide) return
                         let backgroundId = slide.background
                         if (backgroundId && !currentShow.media[backgroundId]) {
                             if (a[showId].layouts?.[layoutId]?.slides?.[i]) {
@@ -85,9 +86,10 @@
 
         let output = $outputs[activeOutputs[0]]
         if (output?.out?.slide && showId === output.out.slide.id && activeLayout === output.out.slide.layout) {
-            let columns = mode === "grid" ? ($slidesOptions.columns > 2 ? $slidesOptions.columns : 0) : 1
+            let columns = mode === "grid" || mode === "grouped" ? ($slidesOptions.columns > 2 ? $slidesOptions.columns : 0) : 1
             let index = Math.max(0, (output.out.slide.index || 0) - columns)
-            offset = ((scrollElem?.querySelector(".grid")?.children[index] as HTMLElement)?.offsetTop || 5) - 5
+            const slideElems = scrollElem?.querySelectorAll(".grid > .main")
+            offset = ((slideElems?.[index] as HTMLElement)?.offsetTop || 5) - 5
         }
     }
 
@@ -142,9 +144,6 @@
 
             setOutput("slide", { id: showId, layout: activeLayout, index, line, revealCount, itemClickReveal })
             updateOut(showId, index, slideRef, !e.altKey)
-
-            // force update output if index is the same as previous
-            if (activeSlides[index]) refreshOut()
         })
 
         // set to active in focus mode
@@ -172,7 +171,7 @@
         } else endIndex = null
     }
 
-    $: gridMode = mode === "grid" || mode === "simple" || mode === "groups"
+    $: gridMode = mode === "grid" || mode === "simple" || mode === "groups" || mode === "grouped"
 
     // apply any group templates whenever a new slide group is added/updated
     let previousTemplateSignature = ""
@@ -522,14 +521,22 @@
                             {#each layoutSlides as slide, i}
                                 {@const currentSlide = currentShow?.slides?.[slide.id] || (slide.id === "fake_empty" ? { group: null, color: null, settings: {}, notes: "", items: [] } : undefined)}
 
+                                {#if mode === "grouped" && i > 0 && currentSlide?.group !== null}
+                                    <div class="group-break" />
+                                {/if}
+
                                 {#if hasMounted && (loaded || i < lazyLoader)}
-                                    {#if currentSlide && (mode === "grid" || mode === "groups" || !slide.disabled) && (mode !== "groups" || currentSlide.group !== null || activeSlides[i] !== undefined)}
+                                    {#if currentSlide && (mode === "grid" || mode === "groups" || mode === "grouped" || !slide.disabled) && (mode !== "groups" || currentSlide.group !== null || activeSlides[i] !== undefined)}
                                         <Slide {showId} slide={currentSlide} show={currentShow} {layoutSlides} layoutSlide={slide} index={i} color={slide.color} output={activeSlides[i]} active={activeSlides[i] !== undefined} {endIndex} list={!gridMode} columns={$slidesOptions.columns} icons {altKeyPressed} disableThumbnails={isLessons && !loaded} centerPreview on:click={(e) => slideClick(e, i)} />
                                     {/if}
                                 {:else}
                                     <SkeletonSlide slide={currentSlide} index={i} color={slide.color} columns={$slidesOptions.columns} active={activeSlides[i] !== undefined} on:click={(e) => slideClick(e, i)} />
                                 {/if}
                             {/each}
+                        {:else if $focusMode}
+                            <Center faded>
+                                <T id="empty.slides" />
+                            </Center>
                         {:else}
                             <Center absolute>
                                 <span style="opacity: 0.5;font-size: 2em;margin-bottom: 10px;"><T id="empty.slides" /></span>
@@ -551,5 +558,10 @@
         display: flex;
         flex-wrap: wrap;
         padding: 5px;
+    }
+
+    .group-break {
+        flex-basis: 100%;
+        height: 0;
     }
 </style>

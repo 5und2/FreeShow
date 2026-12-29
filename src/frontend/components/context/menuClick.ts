@@ -36,7 +36,6 @@ import {
     audioChannelsData,
     audioFolders,
     categories,
-    cloudSyncData,
     colorbars,
     currentOutputSettings,
     drawer,
@@ -93,18 +92,20 @@ import { escapeRegExp, hideDisplay, isOutputWindow, newToast, triggerFunction, w
 import { setExampleEffects, setExampleOverlays, setExampleTemplates } from "../../utils/createData"
 import { translateText } from "../../utils/language"
 import { confirmCustom } from "../../utils/popup"
+import { openLinkProviderDialog, unlinkProjectItems } from "../../utils/providerItemLinks"
 import { send } from "../../utils/request"
 import { initializeClosing, save } from "../../utils/save"
 import { updateThemeValues } from "../../utils/updateSettings"
 import { getActionTriggerId } from "../actions/actions"
 import { moveStageConnection } from "../actions/apiHelper"
 import { midiInListen } from "../actions/midi"
+import { hidInListen } from "../actions/hid"
 import { createScriptureShow, openActiveInRouteBible } from "../drawer/bible/scripture"
 import { deleteCalendarEvents } from "../drawer/calendar/calendars"
 import { startOutputRecording, stopMediaRecorder } from "../drawer/live/recorder"
 import { playPauseGlobal } from "../drawer/timers/timers"
 import { addChords } from "../edit/scripts/chords"
-import { rearrangeItems, rearrangeStageItems } from "../edit/scripts/itemHelpers"
+import { copyItemToSlides, deleteLinkedItemFromSlides, rearrangeItems, rearrangeStageItems } from "../edit/scripts/itemHelpers"
 import { getItemText, getSelectionRange } from "../edit/scripts/textStyle"
 import { clone, removeDuplicates, sortObjectNumbers } from "../helpers/array"
 import { copy, cut, deleteAction, duplicate, paste, selectAll } from "../helpers/clipboard"
@@ -113,7 +114,7 @@ import { getExtension, getFileName, getMediaLayerType, getMediaStyle, getMediaTy
 import { defaultOutput, getCurrentStyle, getFirstActiveOutput, isOutputBound, resolveOutputId, setOutput, toggleOutput, toggleOutputs, updateActiveSceneOutputs } from "../helpers/output"
 import { select } from "../helpers/select"
 import { bindSlidesToOutput, checkName, formatToFileName, getLayoutRef, openShow, removeTemplatesFromShow, updateShowsList } from "../helpers/show"
-import { sendMidi } from "../helpers/showActions"
+import { changeSingleOutputStyle, sendMidi } from "../helpers/showActions"
 import { _show } from "../helpers/shows"
 import { getMenuTagId, openTagManager, toggleSelectionTags, toggleTagFilter } from "../helpers/tags"
 import { clearSlide } from "../output/clear"
@@ -173,10 +174,6 @@ const clickActions = {
 
         activePage.set("show")
         focusMode.set(!get(focusMode))
-
-        if (!get(focusMode) && get(cloudSyncData).enabled) {
-            showsCache.set({})
-        }
     },
     fullscreen: () => sendMain(Main.FULLSCREEN),
     // edit
@@ -262,12 +259,14 @@ const clickActions = {
         const data = obj.sel?.data?.[0] || {}
 
         const renameById = ["show_drawer", "project", "folder", "stage", "theme", "style", "output", "tag", "profile", "interaction"]
-        const renameByIdDirect = ["overlay", "template", "player", "layout", "effect", "scene"]
+        const renameByIdDirect = ["overlay", "template", "player", "effect", "scene"]
 
         if (renameById.includes(id)) activeRename.set(id + "_" + data.id)
         else if (renameByIdDirect.includes(id)) activeRename.set(id + "_" + data)
-        else if (id === "slide" || id === "group" || id === "audio_effect") activePopup.set("rename")
-        else if (obj.contextElem?.classList?.contains("#audio_channel") || obj.contextElem?.classList?.contains("#audio_channel_main")) {
+        else if (obj.contextElem?.classList?.contains("#layout")) {
+            selected.set({ id: "layout", data: [{ id: obj.contextElem?.id.slice(1) }] })
+            activePopup.set("rename")
+        } else if (obj.contextElem?.classList?.contains("#audio_channel") || obj.contextElem?.classList?.contains("#audio_channel_main")) {
             selected.set({ id: "audio_channel", data: [{ id: obj.contextElem?.id }] })
             activePopup.set("rename")
         } else if (obj.contextElem?.classList?.contains("#bible_book_local")) {
@@ -276,7 +275,8 @@ const clickActions = {
         } else if (obj.contextElem?.classList?.contains("#calendar_item")) {
             selected.set({ id: "calendar", data: [{ id: obj.contextElem?.id }] })
             activePopup.set("rename")
-        } else if (id === "show") activeRename.set("show_" + data.id + "#" + data.index)
+        } else if (id === "slide" || id === "group" || id === "audio_effect") activePopup.set("rename")
+        else if (id === "show") activeRename.set("show_" + data.id + "#" + data.index)
         else if (obj.contextElem?.classList?.contains("#project_template")) activeRename.set("project_" + id)
         else if (obj.contextElem?.classList?.contains("#video_subtitle")) activeRename.set("subtitle_" + id)
         else if (obj.contextElem?.classList?.contains("#video_marker")) activeRename.set("marker_" + id)
@@ -291,6 +291,12 @@ const clickActions = {
     },
     remove: (obj: ObjData) => {
         if (obj.sel && deleteAction(obj.sel)) return
+
+        if (obj.contextElem?.classList.value.includes("#layout")) {
+            const id = obj.contextElem.id?.slice(1) || ""
+            deleteAction({ id: "layout", data: [id] })
+            return
+        }
 
         if (obj.contextElem?.classList.contains("#slide_recorder_item")) {
             const index = obj.contextElem.id.slice(1)
@@ -425,8 +431,18 @@ const clickActions = {
     },
     delete_row: () => window.dispatchEvent(new CustomEvent("delete-row")),
     delete_col: () => window.dispatchEvent(new CustomEvent("delete-col")),
+    copy_item_to_all: (obj: ObjData) => copyItemToSlides(Number(obj.contextElem?.id?.slice(1)), "all"),
+    copy_item_to_following: (obj: ObjData) => copyItemToSlides(Number(obj.contextElem?.id?.slice(1)), "following"),
+    delete_item_from_other: (obj: ObjData) => deleteLinkedItemFromSlides(Number(obj.contextElem?.id?.slice(1)), "other"),
+    delete_item_from_following: (obj: ObjData) => deleteLinkedItemFromSlides(Number(obj.contextElem?.id?.slice(1)), "following"),
     duplicate: (obj: ObjData) => {
         if (duplicate(obj.sel)) return
+
+        if (obj.contextElem?.classList.value.includes("#layout")) {
+            const id = obj.contextElem.id?.slice(1) || ""
+            duplicate({ id: "layout", data: [{ id }] })
+            return
+        }
 
         if (obj.contextElem?.classList.value.includes("#audio_effect_item")) {
             const effectId = obj.contextElem.id
@@ -885,6 +901,8 @@ const clickActions = {
         toggleOutputEnabled.set(true) // disable preview output transitions (to prevent visual svelte bug)
         setTimeout(() => {
             outputs.update((output) => {
+                if (!output[outputId]) return output
+
                 const allEnabledList = Object.values(output).filter((a) => a.enabled)
                 const newValue = !output[outputId].hideFromPreview
 
@@ -1121,22 +1139,11 @@ const clickActions = {
             return a
         })
     },
-    unlink_pco: (obj: ObjData) => {
-        if (!obj.sel) return
-
-        showsCache.update((a) => {
-            obj.sel!.data.forEach((b) => {
-                if (!a[b.id]) return
-                delete a[b.id].quickAccess.pcoLink
-            })
-            return a
-        })
-        shows.update((a) => {
-            obj.sel!.data.forEach((b) => {
-                delete a[b.id].quickAccess.pcoLink
-            })
-            return a
-        })
+    link_provider: (obj: ObjData) => {
+        if (obj.sel?.data?.[0]) openLinkProviderDialog(obj.sel.data[0])
+    },
+    unlink_provider: (obj: ObjData) => {
+        if (obj.sel) unlinkProjectItems(obj.sel.data)
     },
     section: (obj: ObjData) => {
         if (get(projects)[get(activeProject)!]?.sectionsLocked) {
@@ -1182,6 +1189,9 @@ const clickActions = {
     },
     view_groups: () => {
         slidesOptions.set({ ...get(slidesOptions), mode: "groups" })
+    },
+    view_grouped: () => {
+        slidesOptions.set({ ...get(slidesOptions), mode: "grouped" })
     },
     view_list: () => {
         slidesOptions.set({ ...get(slidesOptions), mode: "list" })
@@ -1269,6 +1279,7 @@ const clickActions = {
                 return a
             })
             midiInListen()
+            hidInListen()
             return
         }
     },
@@ -1304,9 +1315,9 @@ const clickActions = {
             activePage.set("edit")
         } else if (obj.sel.id === "player") {
             const id = obj.sel.data[0]
-            const onlineTab = get(drawerTabsData).media?.openedSubSubTab?.online || "youtube"
+            const onlineTab = get(drawerTabsData).media?.openedSubSubTab?.online || "website"
             popupData.set({ active: onlineTab, id })
-            activePopup.set("player")
+            activePopup.set("create_online")
         } else if (obj.sel.id === "audio") {
             const path = obj.sel.data[0]?.path
             if (!path) return
@@ -1402,12 +1413,7 @@ const clickActions = {
 
         popupData.set({
             active: output.style,
-            trigger: (styleId: string) => {
-                outputs.update((a) => {
-                    a[outputId].style = styleId
-                    return a
-                })
-            }
+            trigger: (styleId: string) => changeSingleOutputStyle(outputId, styleId)
         })
 
         // activeStyle.set(output.style)
@@ -1577,7 +1583,7 @@ const clickActions = {
     remove_layers: (obj: ObjData) => {
         if (!obj.sel || !obj.menu.id) return
 
-        const type: null | "image" | "overlays" | "music" | "microphone" | "action" = obj.menu.type || (obj.menu.icon as any) || null
+        const type: null | "image" | "overlays" | "effects" | "music" | "microphone" | "action" = obj.menu.type || (obj.menu.icon as any) || null
         const slide: number = obj.sel.data[0]?.index
         const indexes: number[] = obj.sel.data.map(({ index }) => index)
         let newData: any = null
@@ -1592,6 +1598,11 @@ const clickActions = {
             // remove clicked
             ol.splice(ol.indexOf(obj.menu.id), 1)
             newData = { key: "overlays", data: ol, dataIsArray: true, indexes: [slide] }
+        } else if (type === "effects") {
+            const fx = layoutSlide.effects || []
+            // remove clicked
+            fx.splice(fx.indexOf(obj.menu.id), 1)
+            newData = { key: "effects", data: fx, dataIsArray: true, indexes: [slide] }
         } else if (type === "music") {
             const audio = layoutSlide.audio || []
             // remove clicked
@@ -1680,12 +1691,11 @@ const clickActions = {
 
         const videoType = getMediaLayerType(path, mediaStyle)
 
-        // clear slide text
-        // if (get(projects)[get(activeProject) || ""]?.shows?.find((a) => a.id === path)) clearSlide()
-        if (videoType === "foreground") clearSlide()
+        const isStandalone = videoType === "foreground"
+        if (isStandalone) clearSlide(true)
 
         const type = getMediaType(getExtension(path))
-        setOutput("background", { path, ...mediaStyle, type, loop: false, muted: false })
+        setOutput("background", { path, ...mediaStyle, type, loop: false, muted: false, isStandalone })
     },
     play_no_audio: (obj: ObjData) => {
         if (get(outLocked)) return
@@ -1710,6 +1720,9 @@ const clickActions = {
         const videoType = getMediaLayerType(path, get(media)[path])
         const loop = videoType === "foreground" ? false : true
         const muted = videoType === "foreground" ? false : true
+
+        // const isStandalone = videoType === "foreground"
+        // if (isStandalone) clearSlide()
 
         const type = getMediaType(getExtension(path))
         setOutput("background", { path, type, loop, muted })
@@ -1830,8 +1843,10 @@ const clickActions = {
         cameraManager.setStartupCameras(cameraIds)
     },
     recording: (obj: ObjData) => {
-        if (obj.contextElem?.classList.contains("#output_preview") || (obj.contextElem?.id && get(outputs)[obj.contextElem.id])) {
-            const outputId = obj.contextElem?.id || ""
+        const previewElem = obj.contextElem?.closest?.(".outputPreview") as HTMLElement | null
+        const outputId = (previewElem && get(outputs)[previewElem.id] ? previewElem.id : "") || (obj.contextElem?.id && get(outputs)[obj.contextElem.id] ? obj.contextElem.id : "")
+
+        if (outputId || obj.contextElem?.classList.contains("#output_preview")) {
             if (outputId) startOutputRecording(outputId)
         } else if (get(activeRecording)) {
             stopMediaRecorder()
@@ -2504,8 +2519,17 @@ const formatting = {
         }
     },
     uppercase: (t: string) => t.toUpperCase(),
-    lowercase: (t: string) => t.toLowerCase(),
-    capitalize: (t: string) => (t.length > 1 ? t[0].toUpperCase() + t.slice(1, t.length) : t.toUpperCase()),
+    lowercase: (t: string) =>
+        t
+            .split(VIRTUAL_BREAK_CHAR)
+            .map((part) => part.toLowerCase())
+            .join(VIRTUAL_BREAK_CHAR),
+    // capitalize first letter in line, and any letter right after [_VB]
+    capitalize: (t: string) =>
+        t
+            .split(VIRTUAL_BREAK_CHAR)
+            .map((part) => part.replace(/^(\s*)(\S)/, (_, ws, ch) => ws + ch.toUpperCase()))
+            .join(VIRTUAL_BREAK_CHAR),
     trim: (t: string) =>
         t
             .trim()

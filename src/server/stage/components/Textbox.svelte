@@ -1,17 +1,18 @@
 <script lang="ts">
-    import { onDestroy, onMount } from "svelte"
+    import { onDestroy, onMount, tick } from "svelte"
     import type { Item } from "../../../types/Show"
     import Button from "../../common/components/Button.svelte"
     import Icon from "../../common/components/Icon.svelte"
-    import autosize from "../../common/util/autosize"
-    import { createVirtualBreaks } from "../../common/util/show"
+    import autosize, { getAutoSizeOptions } from "../../common/util/autosize"
+    import { formatTextLines } from "../../common/util/show"
     import { getStyles } from "../../common/util/style"
     import { getDynamicValue, replaceDynamicValues } from "../helpers/show"
-    import Clock from "../items/Clock.svelte"
-    import { send } from "../util/socket"
-    import { dictionary, updateTransposed, variables } from "../util/stores"
-    import { _getDynamicValue } from "../util/itemHelpers"
     import { getItemText } from "../helpers/textStyle"
+    import Clock from "../items/Clock.svelte"
+    import { _getDynamicValue } from "../util/itemHelpers"
+    import { send } from "../util/socket"
+    import { dictionary, media, updateTransposed, variables } from "../util/stores"
+    import MediaOutput from "./MediaOutput.svelte"
 
     export let showId: string
     export let item: Item
@@ -47,6 +48,10 @@
     $: lineBg = item?.specialStyle?.lineBg
     $: lineStyleBox = lineGap ? `gap: ${lineGap}px;` : ""
     $: lineStyle = (lineRadius ? `border-radius: ${lineRadius}px;` : "") + (lineBg ? `background: ${lineBg};` : "")
+    function getListStyle(list: Item["list"], size: number, textStyle: string) {
+        const defaultFontSize = Number(getStyles(textStyle, true)?.["font-size"]) || 100
+        return list?.enabled ? `font-size: ${size || defaultFontSize}px;display: list-item;list-style: inside ${list.style || "disc"};` : ""
+    }
 
     // AUTO SIZE
 
@@ -63,21 +68,31 @@
     $: if (autoSize && loaded) calculateAutosize()
     $: if ($variables) setTimeout(calculateAutosize, 50)
     let loopStop: any = null
+    let pendingAutosize = false
     function calculateAutosize() {
-        if (loopStop || !alignElem || !autoSize) return
-        loopStop = setTimeout(() => (loopStop = null), 200)
+        if (!alignElem || !autoSize) return
+        if (loopStop) {
+            pendingAutosize = true
+            return
+        }
+        loopStop = setTimeout(() => {
+            loopStop = null
+            if (pendingAutosize) {
+                pendingAutosize = false
+                calculateAutosize()
+            }
+        }, 100)
 
         let type = item?.textFit || "shrinkToFit"
-        let defaultFontSize
-        let maxFontSize
 
-        if (stageItem?.type !== "text") type = stageItem?.textFit || "growToFit"
-        let itemFontSize = Number(getStyles(stageItem?.style, true)?.["font-size"] || "") || 100
-        defaultFontSize = itemFontSize
-        if (type === "growToFit" && itemFontSize !== 100) maxFontSize = itemFontSize
+        if (Object.keys(stageItem).length && stageItem?.type !== "text") type = stageItem?.textFit || "growToFit"
+        else if (Object.keys(stageItem).length) type = stageItem?.textFit || "shrinkToFit"
+        let itemFontSize = getStyles((Object.keys(stageItem).length ? stageItem : item)?.style, true)?.["font-size"]
+        const isTextboxItem = (item.type || "text") === "text"
+        const { defaultFontSize, maxFontSize } = getAutoSizeOptions(type, itemFontSize, isTextboxItem)
 
         let textQuery = ""
-        if ((item.type || "text") === "text") {
+        if (isTextboxItem) {
             // elem = elem.querySelector(".align")
             textQuery = ".lines .break span"
         } else {
@@ -292,6 +307,17 @@
     function update() {
         if (!hasDynamicValues) return
         updateDynamic++
+    }
+
+    const previousDynamicValues: { [key: string]: string } = {}
+    async function resolveDynamic(val: string) {
+        const res = await replaceDynamicValues(val)
+        if (previousDynamicValues[val] !== undefined && previousDynamicValues[val] !== res) {
+            await tick()
+            calculateAutosize()
+        }
+        previousDynamicValues[val] = res
+        return res
     }
 
     onDestroy(() => {
@@ -516,7 +542,7 @@
     {#if item.lines}
         <div class="align" style={style ? item.align : null} bind:this={alignElem}>
             <div class="lines" data-chord-size-ratio={chordFontSize ? chordFontSize / 100 : null} style="{style ? lineStyleBox : ''}{chordsStyle}">
-                {#each createVirtualBreaks(item.lines) as line, i}
+                {#each formatTextLines(item.lines) as line, i}
                     {@const chordOnly = chords && chordOnlyLines[i]}
                     {#if !maxLines || i < maxLines}
                         {#if chordLines[i]}
@@ -525,14 +551,17 @@
                             </div>
                         {/if}
                         {#if !chordOnly}
-                            <div class="break" class:reveal={item?.lineReveal && revealed < i} style="{style ? lineStyle : ''}{style ? line.align : ''}">
+                            <div class="break" class:reveal={item?.lineReveal && revealed < i} style="{style ? lineStyle : ''}{style ? line.align : ''}{item.list?.enabled && line.text?.reduce((value, text) => (value += text.value || ''), '')?.length ? getListStyle(item.list, fontSize, line.text?.[0]?.style || '') : ''}{item.list?.enabled ? `color: ${getStyles(line.text?.[0]?.style).color || ''};` : ''}">
                                 {#each line.text || [] as text}
                                     {@const value = text.value?.replaceAll("\n", "<br>") || "<br>"}
+                                    <!-- remove font size it it's 0 -->
+                                    {@const textStyle = text.style?.replace(/font-size:\s*0(?:px)?;?/gi, "") || ""}
+
                                     {#key updateDynamic}
-                                        {#await replaceDynamicValues(value)}
-                                            <span style="{style ? text.style + (fontSize ? 'font-size: ' + fontSize + 'px;' : '') : 'font-size: ' + fontSize + 'px;'}{customStyle}">{@html getDynamicValue(value)}</span>
+                                        {#await resolveDynamic(value)}
+                                            <span style="{style ? textStyle + (fontSize ? 'font-size: ' + fontSize + 'px;' : '') : 'font-size: ' + fontSize + 'px;'}{customStyle}">{@html getDynamicValue(value)}</span>
                                         {:then newValue}
-                                            <span style="{style ? text.style + (fontSize ? 'font-size: ' + fontSize + 'px;' : '') : 'font-size: ' + fontSize + 'px;'}{customStyle}">{@html newValue}</span>
+                                            <span style="{style ? textStyle + (fontSize ? 'font-size: ' + fontSize + 'px;' : '') : 'font-size: ' + fontSize + 'px;'}{customStyle}">{@html newValue}</span>
                                         {/await}
                                     {/key}
                                 {/each}
@@ -542,16 +571,8 @@
                 {/each}
             </div>
         </div>
-        <!-- {:else if item?.type === "media"}
-        {#if item.src}
-            {#if getMediaType(getExtension(item.src)) === "video"}
-                <video src={item.src} muted={true}>
-                    <track kind="captions" />
-                </video>
-            {:else}
-                <Image src={item.src} alt="" style="width: 100%;height: 100%;object-fit: {item.fit || 'contain'};filter: {item.filter};{item.flipped ? 'transform: scaleX(-1);' : ''}" />
-            {/if}
-        {/if} -->
+    {:else if item?.type === "media" && item.src}
+        <MediaOutput path={item.src?.includes("NowPlayingCover") ? item.src : $media[item.src] || item.src} mediaStyle={item} />
         <!-- {:else if item?.type === "camera"} -->
         <!-- {:else if item?.type === "timer"}
         <Timer {item} id={item.timerId || ""} {today} style="font-size: {fontSize}px;" /> -->

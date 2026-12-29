@@ -1,9 +1,9 @@
 import type { OpusEncoder as TOpusEncoder } from "@discordjs/opus"
-import { BlackmagicSender } from "../blackmagic/BlackmagicSender"
+import { BlackmagicBridge as BlackmagicSender } from "../blackmagic/BlackmagicBridge"
 import { NdiSender } from "../ndi/NdiSender"
 import { OmtSender } from "../omt/OmtSender"
 import { getServerData, toServer } from "../servers"
-import { RtmpStreamer } from "../streaming/RtmpStreamer"
+import { RtmpBridge as RtmpStreamer } from "../streaming/RtmpBridge"
 import { WebRtcHost } from "../streaming/WebRtcHost"
 import { IcecastSender } from "./IcecastSender"
 
@@ -11,20 +11,29 @@ const channelCount2 = 2
 const sampleRate2 = 48000 // Hz
 
 let opusEncoder: TOpusEncoder | null = null
-try {
-    const { OpusEncoder } = require("@discordjs/opus")
-    opusEncoder = new OpusEncoder(sampleRate2, channelCount2)
-} catch (err) {
-    console.error("OPUS not found!")
+let opusLoadFailed = false
+function getOpusEncoder(): TOpusEncoder | null {
+    if (opusEncoder) return opusEncoder
+    if (opusLoadFailed) return null
+
+    try {
+        const { OpusEncoder } = require("@discordjs/opus")
+        opusEncoder = new OpusEncoder(sampleRate2, channelCount2)
+        return opusEncoder
+    } catch (err) {
+        opusLoadFailed = true
+        console.error("Could not initialize OPUS encoder:", err)
+        return null
+    }
 }
 
 export function isAudioEnabled(): boolean {
-    return opusEncoder !== null
+    return !opusLoadFailed
 }
 
 let icecastPcmAccumulator: Buffer = Buffer.alloc(0)
 
-export async function processAudio(buffer: Buffer, sampleRate: number = 48000, targetId?: string, icecast?: any) {
+export async function processAudio(buffer: Buffer, sampleRate = 48000, targetId?: string, icecast?: any) {
     if (!buffer || buffer.length === 0) return
 
     const sr = Number(sampleRate) || 48000
@@ -45,8 +54,10 @@ export async function processAudio(buffer: Buffer, sampleRate: number = 48000, t
     }
 
     const normalizedIcecast = icecast && icecast.enabled !== false ? icecast : null
-    const needsIcecast = !!(normalizedIcecast && opusEncoder && (!tid || tid === "icecast"))
-    const needsLegacySinks = (!tid || tid !== "icecast") && (Object.keys(BlackmagicSender.playbackData || {}).length > 0 || !!getServerData("OUTPUT_STREAM")?.sendAudio || WebRtcHost.isRunning() || RtmpStreamer.anyRunning())
+    const wantsIcecast = !!(normalizedIcecast && (!tid || tid === "icecast"))
+    const activeOpusEncoder = wantsIcecast ? getOpusEncoder() : null
+    const needsIcecast = !!(wantsIcecast && activeOpusEncoder)
+    const needsLegacySinks = (!tid || tid !== "icecast") && (BlackmagicSender.hasOutputs() || !!getServerData("OUTPUT_STREAM")?.sendAudio || WebRtcHost.isRunning() || RtmpStreamer.anyRunning())
 
     if (!needsIcecast && !needsLegacySinks) return
 
@@ -56,12 +67,12 @@ export async function processAudio(buffer: Buffer, sampleRate: number = 48000, t
     // Only route to Icecast if targetId is "icecast" or not specified
     if (needsIcecast) {
         try {
-            const pcm48k = sr === 48000 ? int16Buffer : resamplePcmInt16Stereo(int16Buffer, sr, 48000)
+            const pcm48k = sr === 48000 ? int16Buffer : resamplePcmInt16Stereo(int16Buffer, sr, 48000, "icecast")
             const frameByteSize = 960 * 2 * 2 // 3840 bytes (20ms at 48kHz stereo 16-bit)
 
             // Fast-path: Skip accumulator if perfectly sized
             if (icecastPcmAccumulator.length === 0 && pcm48k.length === frameByteSize) {
-                const opusFrame = opusEncoder!.encode(pcm48k)
+                const opusFrame = activeOpusEncoder.encode(pcm48k)
                 IcecastSender.sendAudio(opusFrame, normalizedIcecast)
             } else {
                 icecastPcmAccumulator = Buffer.concat([icecastPcmAccumulator, pcm48k])
@@ -70,7 +81,7 @@ export async function processAudio(buffer: Buffer, sampleRate: number = 48000, t
                     const chunk = icecastPcmAccumulator.subarray(0, frameByteSize)
                     icecastPcmAccumulator = Buffer.from(icecastPcmAccumulator.subarray(frameByteSize))
 
-                    const opusFrame = opusEncoder!.encode(chunk)
+                    const opusFrame = activeOpusEncoder.encode(chunk)
                     IcecastSender.sendAudio(opusFrame, normalizedIcecast)
                 }
             }
@@ -88,12 +99,13 @@ export async function processAudio(buffer: Buffer, sampleRate: number = 48000, t
         }
 
         if (RtmpStreamer.anyRunning()) {
-            RtmpStreamer.updateAudio(tid, int16Buffer, sr)
+            const pcm48k = sr === 48000 ? int16Buffer : resamplePcmInt16Stereo(int16Buffer, sr, 48000, `rtmp:${tid || "default"}`)
+            RtmpStreamer.updateAudio(tid, pcm48k, 48000)
         }
     }
 }
 
-function convertPlanarFloat32ToInt16Interleaved(buffer: Buffer, channels: number = 2): Buffer {
+function convertPlanarFloat32ToInt16Interleaved(buffer: Buffer, channels = 2): Buffer {
     const totalFloat32 = Math.floor(buffer.length / 4)
     const samplesPerChannel = Math.floor(totalFloat32 / channels)
 
@@ -126,13 +138,15 @@ interface ResampleState {
     phase: number
     inSampleRate: number
 }
-let resampleState: ResampleState | null = null
+const resampleStates = new Map<string, ResampleState>()
 
-function resamplePcmInt16Stereo(input: Buffer, inSampleRate: number, outSampleRate: number = 48000): Buffer {
+function resamplePcmInt16Stereo(input: Buffer, inSampleRate: number, outSampleRate = 48000, stateKey = "default"): Buffer {
     if (inSampleRate === outSampleRate || !input || input.length === 0) return input
 
+    let resampleState = resampleStates.get(stateKey)
     if (!resampleState || resampleState.inSampleRate !== inSampleRate) {
         resampleState = { prevL: 0, prevR: 0, phase: 0, inSampleRate }
+        resampleStates.set(stateKey, resampleState)
     }
 
     const numInputFrames = Math.floor(input.length / 4)

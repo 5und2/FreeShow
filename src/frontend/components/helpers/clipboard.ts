@@ -63,13 +63,13 @@ import {
 import { newToast, setStatus, triggerFunction } from "../../utils/common"
 import { translateText } from "../../utils/language"
 import { confirmCustom } from "../../utils/popup"
-import { copyFromTextField, isFormField } from "../../utils/shortcutsHelper"
+import { copyFromTextField, cutFromTextField, isFormField } from "../../utils/shortcutsHelper"
 import { removeSlide } from "../context/menuClick"
 import { deleteTimer } from "../drawer/timers/timers"
 import { updateSortedStageItems } from "../edit/scripts/itemHelpers"
 import { setCaret } from "../edit/scripts/textStyle"
 import { activeEdit } from "./../../stores"
-import { clone, keysToID, removeDeleted, removeDuplicates } from "./array"
+import { clone, keysToID, removeDeleted } from "./array"
 import { pasteText } from "./caretHelper"
 import { history } from "./history"
 import { deleteStore } from "./historyStores"
@@ -77,7 +77,7 @@ import { getFileName, removeExtension } from "./media"
 import { updateActiveSceneOutputs } from "./output"
 import { select } from "./select"
 import { loadShows } from "./setShow"
-import { checkName, getLayoutRef, removeTemplatesFromShow } from "./show"
+import { checkName, getLayoutRef, removeTemplatesFromShow, updateShowsList } from "./show"
 import { _show } from "./shows"
 
 export function copy(clip: Clipboard | null = null, getData = true, shouldDuplicate = false) {
@@ -89,12 +89,12 @@ export function copy(clip: Clipboard | null = null, getData = true, shouldDuplic
         return
     }
 
-    if (window.getSelection()?.toString()) {
+    if (!shouldDuplicate && window.getSelection()?.toString()) {
         navigator.clipboard.writeText(window.getSelection()!.toString())
         return
     }
 
-    if (get(selected).id) copyData = get(selected)
+    if (get(selected).id) copyData = clone(get(selected))
     else if (get(activeEdit).items?.length) copyData = { id: "item", data: get(activeEdit) }
     else if (get(activePage) === "stage" && get(activeStage).items?.length) {
         copyData = { id: "stage_item", data: get(activeStage) }
@@ -133,10 +133,10 @@ export function paste(clip: Clipboard | null = null, extraData: any = {}, custom
     // if (clip.id === null || activeElem?.classList?.contains("edit")) {
 
     // edit item has its own paste function
-    if (activeElem?.closest(".editItem")) return
+    if (!isDuplicating && activeElem?.closest(".editItem")) return
 
-    if (customElem?.closest(".edit")) activeElem = customElem
-    if (activeElem?.closest(".edit")) {
+    if (!isDuplicating && customElem?.closest(".edit")) activeElem = customElem
+    if (!isDuplicating && activeElem?.closest(".edit")) {
         pasteText(activeElem)
         return
     }
@@ -144,6 +144,12 @@ export function paste(clip: Clipboard | null = null, extraData: any = {}, custom
     if (!hasCustomClip && isFormField(activeElem)) return
 
     if (clip.id === null) return
+
+    // certain clipboard items are only valid on specific "pages"
+    const currentPage = get(activePage)
+    if (clip.id === "stage_item" && currentPage !== "stage") return
+    if (clip.id === "item" && currentPage !== "edit") return
+    if ((clip.id === "slide" || clip.id === "group") && currentPage !== "edit" && currentPage !== "show") return
 
     // custom media paste: only paste on selected ones
     if (clip.id === "media") {
@@ -168,7 +174,7 @@ export function paste(clip: Clipboard | null = null, extraData: any = {}, custom
 export function cut(clip: Clipboard | null = null) {
     const activeField = document.activeElement
     if (!clip && isFormField(activeField)) {
-        copyFromTextField(activeField)
+        cutFromTextField(activeField)
         return
     }
 
@@ -460,7 +466,7 @@ const copyActions = {
     },
     slide: (data: any, fullGroup = false) => {
         const ref = getLayoutRef()
-        const layouts: any[] = []
+        let layouts: any[] = []
         const mediaData: any = {}
 
         // dont know why this is like this when ctrl + c
@@ -475,7 +481,7 @@ const copyActions = {
                 if (!ref[a.index]) return ""
 
                 // get layout
-                if (a.index !== undefined) layouts.push(ref[a.index].data)
+                if (a.index !== undefined) layouts.push(clone(ref[a.index].data || {}))
 
                 return a.id || (a.index !== undefined ? ref[a.index].id : "")
             })
@@ -484,12 +490,16 @@ const copyActions = {
         if (fullGroup) {
             // select all children of group
             const allSlides = _show().get("slides")
-            const newIds: string[] = []
-            ids.forEach((id: string) => {
-                const children = allSlides[id]?.children || []
-                newIds.push(id, ...children)
+            const groupLayouts = new Map<string, any>()
+            ids.forEach((id: string, index: number) => {
+                const layout = layouts[index]
+                if (!groupLayouts.has(id)) groupLayouts.set(id, layout)
+                for (const childId of allSlides[id]?.children || []) {
+                    if (!groupLayouts.has(childId)) groupLayouts.set(childId, layout?.children?.[childId] || {})
+                }
             })
-            ids = removeDuplicates(newIds)
+            ids = [...groupLayouts.keys()]
+            layouts = [...groupLayouts.values()]
         }
 
         let slides = clone(_show().slides(ids).get())
@@ -500,9 +510,9 @@ const copyActions = {
             // this should never be here
             delete slide.children
 
-            const parent = ref.find((a) => a.id === slide.id)?.parent || ""
+            const parent = ref.find((a) => a.id === slide.id)?.parent
             // check that parent is not copied
-            if (ids.includes(parent)) return slide
+            if (ids.includes(parent?.id)) return slide
 
             // slide.group = ""
             slide.oldChild = slide.id
@@ -607,7 +617,8 @@ const pasteActions = {
         const copiedIds: string[] = data.slides.map((a) => a.id)
         const newSlides: any[] = []
         const layouts: any[] = []
-        const addedChildren: string[] = []
+        // add children correctly if both parent and children is selected
+        const addedChildren: string[] = data.slides.flatMap((slide) => slide.children || []).filter((childId) => copiedIds.includes(childId))
 
         data.slides.forEach((slide, i) => {
             if (slide.group === null && addedChildren.includes(slide.id)) return
@@ -618,7 +629,7 @@ const pasteActions = {
             newSlides.push(slide)
 
             if (slide.children) {
-                const { clonedChildren, childrenLayouts } = cloneChildren(slide, data, i, copiedIds, addedChildren, newSlides, layouts)
+                const { clonedChildren, childrenLayouts } = cloneChildren(slide, data, i, addedChildren, newSlides, layouts)
                 slide.children = clonedChildren
                 const layout = data.layouts?.[i]
                 if (layout) {
@@ -643,29 +654,20 @@ const pasteActions = {
     },
     group: (data: any, extraData: any = {}, isDuplicating: boolean = false) => pasteActions.slide(data, extraData, isDuplicating),
     overlay: (data: any) => pasteDrawerItem(data, "overlay"),
+    effect: (data: any) => pasteDrawerItem(data, "effect"),
     template: (data: any) => pasteDrawerItem(data, "template"),
     scene: (data: any) => pasteDrawerItem(data, "scene"),
-    effect: (data: any) => {
-        data?.forEach((effect) => {
-            const newEffect = clone(effect)
-            delete newEffect.isDefault
-            newEffect.name += " (2)"
-            history({ id: "UPDATE", newData: { data: newEffect }, location: { page: "drawer", id: "effect" } })
-        })
-    },
     // project items
     show: (data: any) => {
         const isTemplate = !!get(editingProjectTemplate)
         const projectId = isTemplate ? get(editingProjectTemplate) : get(activeProject)
         if (!projectId || !data?.length) return
 
-        const store = isTemplate ? projectTemplates : projects
-        store.update((a) => {
-            if (!a[projectId]?.shows) return a
-            a[projectId].shows.push(...data)
-            a[projectId].modified = Date.now()
-            return a
-        })
+        const currentProject = isTemplate ? get(projectTemplates)[projectId] : get(projects)[projectId]
+        if (!currentProject?.shows) return
+
+        const projectItems = [...clone(currentProject.shows), ...clone(data)]
+        history({ id: "UPDATE", newData: { key: "shows", data: projectItems }, oldData: { id: projectId }, location: { page: "show", id: isTemplate ? "project_template" : "project_ref" } })
     },
     stage_item: (data: any) => {
         const stageId = get(activeStage).id
@@ -763,6 +765,7 @@ const deleteActions = {
         if (get(activePage) === "edit") refreshEditSlide.set(true)
     },
     group: (data: any) => {
+        if (!Array.isArray(data)) return
         history({ id: "SLIDES", oldData: { type: "delete_group", data: data.map(({ id }: any) => ({ id })) } })
     },
     action: (data: any) => {
@@ -990,6 +993,18 @@ const deleteActions = {
             if (get(activeShow)!.type === "section") {
                 activeShow.set(null)
             }
+
+            // if "collapsed mode" is enabled in the project, then select the section the removed show was in so it does not collapse
+            if (get(projects)[projectId || ""].sectionsCollapsed) {
+                const removedShowIndex = indexes[0]
+                for (let i = removedShowIndex - 1; i >= 0; i--) {
+                    const show = projectItems[i]
+                    if (show?.type === "section") {
+                        activeShow.set({ ...show, index: i })
+                        break
+                    }
+                }
+            }
         }
 
         history({ id: "UPDATE", newData: { key: "shows", data: projectItems.filter((_a, i) => !indexes.includes(i)) }, oldData: { id: projectId }, location: { page: "show", id: isTemplate ? "project_template" : "project_key" } })
@@ -1150,6 +1165,7 @@ const duplicateActions = {
             delete newShowRef.index
             if (!newShowRef.type) newShowRef.type = "show"
             if (newShowRef.type === "show") delete newShowRef.name
+            else if (newShowRef.type === "section") newShowRef.id = uid()
             return newShowRef
         })
 
@@ -1190,18 +1206,22 @@ const duplicateActions = {
         history({ id: "UPDATE", newData: { data: stage.items, key: "items" }, oldData: { id: stageId }, location: { page: "stage", id: "stage_item_content" } })
         updateSortedStageItems()
     },
-    layout: (data: any) => {
+    layout: (data?: { name?: string; id?: string; newId?: string }[]) => {
         const showId = get(activeShow)?.id
         if (!showId) return
 
-        const layoutId = data?.[0] || get(showsCache)[showId]?.settings?.activeLayout
+        const layoutId = data?.[0]?.id || get(showsCache)[showId]?.settings?.activeLayout
         if (!layoutId) return
 
         const newLayout = clone(get(showsCache)[showId]?.layouts?.[layoutId])
         if (!newLayout) return
 
-        newLayout.name += " 2"
-        history({ id: "UPDATE", newData: { key: "layouts", subkey: uid(), data: newLayout }, oldData: { id: get(activeShow)?.id }, location: { page: "show", id: "show_layout" } })
+        const customName = data?.[0]?.name
+        if (customName) newLayout.name = customName
+        else newLayout.name += " 2"
+
+        const newId = data?.[0]?.newId || uid()
+        history({ id: "UPDATE", newData: { key: "layouts", subkey: newId, data: newLayout }, oldData: { id: get(activeShow)?.id }, location: { page: "show", id: "show_layout" } })
     },
     folder: (data: any) => {
         // duplicate projects folder and all of the projects inside
@@ -1355,7 +1375,7 @@ const duplicateActions = {
     }
 }
 
-function pasteDrawerItem(data: any, type: "overlay" | "template" | "scene") {
+function pasteDrawerItem(data: any, type: "overlay" | "effect" | "template" | "scene") {
     data?.forEach((item) => {
         const newItem = clone(item)
         delete newItem.isDefault
@@ -1366,14 +1386,14 @@ function pasteDrawerItem(data: any, type: "overlay" | "template" | "scene") {
     })
 }
 
-function cloneChildren(slide, data, i, copiedIds, addedChildren, newSlides, layouts) {
+function cloneChildren(slide, data, i, addedChildren, newSlides, layouts) {
     const clonedChildren: string[] = []
     const childrenLayouts: any = {}
 
-    slide.children.forEach((childId: string, j) => {
-        if (!copiedIds.includes(childId)) return
-        const childSlide: any = clone(data.slides.find((a) => a.id === childId))
-        if (!childSlide) return
+    slide.children.forEach((childId: string) => {
+        const sourceIndex = data.slides.findIndex((slide) => slide.id === childId)
+        if (sourceIndex < 0) return
+        const childSlide: any = clone(data.slides[sourceIndex])
 
         addedChildren.push(childId)
         const oldId = childSlide.id
@@ -1384,7 +1404,7 @@ function cloneChildren(slide, data, i, copiedIds, addedChildren, newSlides, layo
         const childIndex = newSlides.length
         newSlides.push(childSlide)
 
-        const layout = data.layouts?.[i + j + 1] || data.layouts?.[i]?.[oldId] || {}
+        const layout = data.layouts?.[sourceIndex] || data.layouts?.[i]?.children?.[oldId] || {}
         childrenLayouts[childSlide.id] = layout
         layouts[childIndex] = layout
     })
@@ -1455,18 +1475,32 @@ function historyDelete(id, data, { updater } = { updater: "" }) {
 
 async function duplicateShows(selectedData: any) {
     await loadShows(selectedData.map(({ id }) => id))
-    selectedData.forEach(({ id }) => {
-        const show = clone(get(showsCache)[id])
-        if (!show) return
-
-        show.name = checkName(show.name + " 2")
-        show.timestamps.modified = new Date().getTime()
-
-        const newId = uid()
-        history({ id: "UPDATE", newData: { data: show, remember: { project: id === "show" ? get(activeProject) : null } }, oldData: { id: newId }, location: { page: "show", id: "show" } })
-
-        if (selectedData.length === 1) {
-            activeRename.set("show_drawer_" + newId)
-        }
+    let newIds: string[] = []
+    selectedData.forEach(async ({ id }) => {
+        const projectId = id === "show" ? get(activeProject) : null
+        const newId = await duplicateShow(id, projectId, true)
+        if (newId !== id) newIds.push(newId)
     })
+
+    setTimeout(() => {
+        // update list instantly
+        updateShowsList(get(shows))
+
+        // activate rename
+        if (newIds.length === 1) activeRename.set("show_drawer_" + newIds[0])
+    })
+}
+
+export async function duplicateShow(id: string, projectId?: string | null, alreadyLoaded: boolean = false): Promise<string> {
+    if (!alreadyLoaded) await loadShows([id])
+    const show = clone(get(showsCache)[id])
+    if (!show) return id
+
+    show.name = checkName(show.name)
+    if (!show.timestamps) show.timestamps = { created: Date.now(), modified: Date.now(), used: null }
+    else show.timestamps.modified = Date.now()
+
+    const newId = uid()
+    history({ id: "UPDATE", newData: { data: show, remember: { project: projectId || null } }, oldData: { id: newId }, location: { page: "show", id: "show" } })
+    return newId
 }

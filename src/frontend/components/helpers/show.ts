@@ -16,6 +16,11 @@ export function checkName(name = "", showId = "") {
     name = formatToFileName(name)
 
     const showsList = Object.entries(get(shows) || {})
+
+    // strip trailing space + digits from the name if it exists, so "x 2" becomes "x", and then likely "x 3" instead of "x 2 2"
+    const hasConflict = showsList.some(([id, a]) => (!showId || id !== showId) && a.name?.toLowerCase() === name.toLowerCase())
+    if (hasConflict) name = name.replace(/\s+\d+$/, "")
+
     const nameLower = name.toLowerCase()
 
     let number = 1
@@ -25,14 +30,19 @@ export function checkName(name = "", showId = "") {
     return (number > 1 ? `${name} ${number}` : name).trim()
 }
 
+const WINDOWS_RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
 export function formatToFileName(name = "") {
     if (typeof name !== "string") return ""
 
     name = name.replaceAll(":", ",")
-    // remove illegal file name characters
-    name = name.trim().replace(/[/\\?%*:|│"<>╠┤╡╝╖┐¬]/g, "")
-    // max 255 length
-    if (name.length > 255) name = name.slice(0, 255)
+    // remove illegal file name characters and ASCII control chars
+    name = name.replace(/[/\\?%*:|│"<>╠┤╡╝╖┐¬\x00-\x1F]/g, "")
+    // trim leading/trailing whitespace and trailing dots (Windows disallows trailing dots/spaces)
+    name = name.trim().replace(/[.\s]+$/g, "")
+    // avoid Windows reserved device names
+    if (WINDOWS_RESERVED_NAMES.test(name)) name += "_"
+    // leave room for duplicate number suffix and file extension (max 255 bytes/chars on NTFS)
+    if (name.length > 240) name = name.slice(0, 240).replace(/[.\s]+$/g, "")
 
     return name
 }
@@ -221,7 +231,7 @@ export function updateShowsList(allShows: TrimmedShows) {
     let sortedShows: (TrimmedShow & { id: string })[] = []
 
     const getTimestampValue = (entry: TrimmedShow & { id: string }, key: "created" | "modified" | "used") => {
-        return entry.timestamps?.[key] || entry.timestamps?.created || 0
+        return entry.timestamps?.[key] || entry.timestamps?.modified || entry.timestamps?.created || 0
     }
 
     let inverted = sortType.endsWith("_old")
@@ -486,7 +496,7 @@ export function getSlideHighlightIndexes(actionId: string, sel = get(selected)):
     }
 
     if (actionId === "delete_group" || sel.id === "group") {
-        const groupIds = sel.id === "group" ? (sel.data || []).map((a: any) => a.id).filter(Boolean) : selectedSlides.map(getParentId).filter((pid) => pid && !showSlides[pid]?.locked)
+        const groupIds = sel.id === "group" ? (Array.isArray(sel.data) ? sel.data : []).map((a: any) => a.id).filter(Boolean) : selectedSlides.map(getParentId).filter((pid) => pid && !showSlides[pid]?.locked)
         const targetGroupIds = new Set(groupIds)
         return targetGroupIds.size ? ref.map((_, i) => i).filter((i) => targetGroupIds.has(getParentId(ref[i]))) : []
     }

@@ -20,7 +20,7 @@ const PCI_VENDOR_NAMES: { [id: number]: string } = {
 function vaPackagesFor(vendorName: string): string[] {
     if (vendorName === "Intel") return ["intel-media-va-driver-non-free"]
     if (vendorName === "AMD") return ["mesa-va-drivers"]
-    if (vendorName === "NVIDIA") return ["nvidia-vaapi-driver"]
+    if (vendorName === "NVIDIA") return [] // Chromium blocks VA-API on NVIDIA on Linux
     return ["intel-media-va-driver-non-free", "mesa-va-drivers"]
 }
 
@@ -74,16 +74,50 @@ export async function listGraphicsDevices(): Promise<GraphicsDeviceOption[]> {
     return [] // Windows: no reliable persistable mechanism (see header) — selector not shown
 }
 
+// When graphicsDevice is auto on multi-GPU Linux systems, prefer the GPU driving connected displays
+function getOptimalLinuxRenderNode(): string | null {
+    try {
+        const nodes = fs.readdirSync("/dev/dri").filter((n) => /^renderD\d+$/.test(n))
+        if (nodes.length < 2) return null
+
+        // Pick the render node whose physical device owns an active display connector
+        for (const n of nodes) {
+            const devPath = path.resolve("/sys/class/drm", n, "device")
+            const cardMatch = fs.readdirSync("/sys/class/drm").some((entry) => {
+                if (!entry.includes("-")) return false
+                try {
+                    const isConnected = fs.readFileSync(path.join("/sys/class/drm", entry, "status"), "utf8").trim() === "connected"
+                    return isConnected && path.resolve("/sys/class/drm", entry, "device") === devPath
+                } catch {
+                    return false
+                }
+            })
+            if (cardMatch) return "/dev/dri/" + n
+        }
+        return null
+    } catch {
+        return null
+    }
+}
+
+export function isNativeWayland(): boolean {
+    if (!isLinux) return false
+    const isWayland = Boolean(process.env.WAYLAND_DISPLAY || process.env.XDG_SESSION_TYPE === "wayland")
+    const ozonePlatform = app.commandLine.getSwitchValue("ozone-platform")
+    return ozonePlatform === "wayland" || (!app.commandLine.hasSwitch("ozone-platform") && isWayland)
+}
+
 // ---- application (BEFORE app ready; switches must precede GPU process launch) ----
 
 export function applyGraphicsDeviceSelection() {
     if (config.get("disableHardwareAcceleration") === true) return // no GPU process to pin
 
-    const configured = (config.get("graphicsDevice") as string | null) || ""
+    const configured = config.get("graphicsDevice") || ""
 
     if (isLinux) {
         // env override kept as a no-rebuild debugging lever; the Settings value is the product mechanism
-        const node = process.env.FS_LINUX_RENDER_NODE || configured
+        const autoNode = !configured ? getOptimalLinuxRenderNode() : null
+        const node = process.env.FS_LINUX_RENDER_NODE || configured || autoNode
         if (!node) return
         if (!/^\/dev\/dri\/renderD\d+$/.test(node)) {
             console.warn(`[GPU] configured graphics device "${node}" is not a DRM render node path, using auto`)
@@ -94,6 +128,16 @@ export function applyGraphicsDeviceSelection() {
             console.warn(`[GPU] configured graphics device ${node} does not exist on this system, using auto`)
             return
         }
+
+        // On native Wayland, pinning a DRM render node can cause dmabuf buffer/modifier
+        // import mismatches with the desktop compositor (fatal Wayland error 7 on NVIDIA,
+        // scrambled/garbled display on dual-GPU AMD).
+        if (isNativeWayland() && !process.env.FS_LINUX_RENDER_NODE) {
+            const vendor = linuxNodeVendor(node)
+            console.warn(`[GPU] skipping GPU render node pinning for ${node} (${vendor || "unknown"}) under native Wayland to prevent dmabuf mismatch`)
+            return
+        }
+
         app.commandLine.appendSwitch("render-node-override", node)
         console.info(`[GPU] pinning GPU process DRM render node: --render-node-override=${node}${process.env.FS_LINUX_RENDER_NODE ? " (from FS_LINUX_RENDER_NODE)" : ""}`)
         return
@@ -115,16 +159,17 @@ export function applyGraphicsDeviceSelection() {
 
 // hardware video decode needs a *_drv_video.so VA driver; many installs (e.g. Ubuntu live ISOs) ship none
 const VA_DRIVER_DIRS = ["/usr/lib/x86_64-linux-gnu/dri", "/usr/lib/aarch64-linux-gnu/dri", "/usr/lib/dri", "/usr/lib64/dri", "/usr/local/lib/dri"]
+// deduped: some of these directories link to each other
 function findVaDrivers(): string[] {
-    const found: string[] = []
+    const found = new Set<string>()
     for (const dir of VA_DRIVER_DIRS) {
         try {
-            for (const f of fs.readdirSync(dir)) if (f.endsWith("_drv_video.so")) found.push(f)
+            for (const f of fs.readdirSync(dir)) if (f.endsWith("_drv_video.so")) found.add(f)
         } catch {
             // dir absent — expected on most systems
         }
     }
-    return found
+    return [...found]
 }
 
 // "enabled..." / "hardware..." = hardware acceleration active
@@ -168,16 +213,36 @@ export function scheduleGpuHealthCheck() {
     setTimeout(attempt, 20_000)
 }
 
-// Probes whether video hardware-decodes in the active renderer
+// 1920x1080 H.264 High 4.0 keyframe (Annex B), flat gray
+const PROBE_KEYFRAME = "AAAAAWdkECisuA8ARPy4CIAAAAMAgAAAHgIAAAABaO4PLIsAAAFliIQEv/73rd+BTYekVa7pXOLTLq5Q0PVH2lKZ4tkgAAADAAADAAADAAADAADLprQ5tRHDh/oPAAADAAADAAB+AAADABlwAAAIqAAABCwAAAMDUAAAAwMkAAADA4gAAAMD+AAABMgAAAhoAAAQEAAAGKAAADsAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMAAAMBAQ=="
+
+// decodes one frame with WebCodecs "prefer-hardware", which never falls back to software
+// (MediaCapabilities powerEfficient is false on Linux even with VA-API)
 async function probeHardwareDecode(): Promise<boolean | null> {
     const win = getMainWindow()
     if (!win || win.webContents.isLoading()) return null
     try {
         const result = await win.webContents.executeJavaScript(
-            `navigator.mediaCapabilities.decodingInfo({
-                type: "file",
-                video: { contentType: 'video/mp4; codecs="avc1.640028"', width: 1920, height: 1080, bitrate: 8000000, framerate: 30 }
-            }).then((r) => !!r.powerEfficient).catch(() => null)`,
+            `(async () => {
+                if (typeof VideoDecoder === "undefined" || typeof EncodedVideoChunk === "undefined") return null
+                const config = { codec: "avc1.640028", codedWidth: 1920, codedHeight: 1080, hardwareAcceleration: "prefer-hardware" }
+                const support = await VideoDecoder.isConfigSupported(config).catch(() => null)
+                if (!support) return null
+                if (!support.supported) return false
+                const data = Uint8Array.from(atob("${PROBE_KEYFRAME}"), (c) => c.charCodeAt(0))
+                return await new Promise((resolve) => {
+                    let settled = false
+                    const settle = (v) => { if (!settled) { settled = true; resolve(v) } }
+                    const decoder = new VideoDecoder({ output: (frame) => { frame.close(); settle(true) }, error: () => settle(false) })
+                    try {
+                        decoder.configure(config)
+                        decoder.decode(new EncodedVideoChunk({ type: "key", timestamp: 0, data }))
+                        decoder.flush().then(() => settle(false), () => settle(false)).finally(() => { try { decoder.close() } catch {} })
+                    } catch {
+                        settle(false)
+                    }
+                })
+            })()`,
             true
         )
         return typeof result === "boolean" ? result : null
@@ -215,6 +280,25 @@ function allLinuxGpuVendors(): string[] {
         return []
     }
     return [...new Set(nodes.map((n) => linuxNodeVendor(`/dev/dri/${n}`)).filter(Boolean))]
+}
+
+// check if user has read/write permissions to any /dev/dri render node
+function linuxDriPermissionDenied(): boolean {
+    try {
+        const nodes = fs.readdirSync("/dev/dri").filter((n) => /^renderD\d+$/.test(n) || /^card\d+$/.test(n))
+        if (!nodes.length) return false
+        // if user cannot read and write any available node, permissions are missing
+        return !nodes.some((n) => {
+            try {
+                fs.accessSync(`/dev/dri/${n}`, fs.constants.R_OK | fs.constants.W_OK)
+                return true
+            } catch {
+                return false
+            }
+        })
+    } catch {
+        return false
+    }
 }
 
 async function runGpuHealthCheck() {
@@ -256,18 +340,29 @@ async function runGpuHealthCheck() {
     // driver scan feeds the remediation message only: target the GPU selected in Settings, or on
     // auto every GPU missing its vendor driver (on dual-GPU machines the fix is often the iGPU's)
     let vaDriverMissing = false
+    let permissionDenied = false
     let packages: string[] = []
     if (isLinux) {
+        permissionDenied = linuxDriPermissionDenied()
         const drivers = findVaDrivers()
-        const configuredNode = (config.get("graphicsDevice") as string | null) || ""
+        const configuredNode = config.get("graphicsDevice") || ""
         const candidateVendors = configuredNode ? [linuxNodeVendor(configuredNode) || vendorName] : allLinuxGpuVendors()
-        const missingVendors = (candidateVendors.length ? candidateVendors : [vendorName]).filter((v) => !vendorVaDriverPresent(v, drivers))
+        const missingVendors = (candidateVendors.length ? candidateVendors : [vendorName])
+            .filter((v) => v !== "NVIDIA") // Chromium blocks NVIDIA VA-API by default; avoid false missing-driver alarms
+            .filter((v) => !vendorVaDriverPresent(v, drivers))
         vaDriverMissing = missingVendors.length > 0
         packages = [...new Set(missingVendors.flatMap((v) => vaPackagesFor(v)))]
-        console.info(`[GPU-HEALTH] VA drivers found: ${drivers.length ? drivers.join(", ") : "NONE"} (gpus=${candidateVendors.join("+") || "?"} missing=${missingVendors.join("+") || "none"})`)
+        console.info(`[GPU-HEALTH] VA drivers found: ${drivers.length ? drivers.join(", ") : "NONE"} (gpus=${candidateVendors.join("+") || "?"} missing=${missingVendors.join("+") || "none"}) permissionDenied=${permissionDenied}`)
     }
 
     healthNotified = true
-    console.info(`[GPU-HEALTH] degraded: issue=${issue} gpu_compositing=${status.gpu_compositing} video_decode=${status.video_decode} probe=${hwDecodeProbe ?? "unavailable"} vendor=${vendorName || "?"} vaDriverMissing=${vaDriverMissing}`)
-    sendToMain(ToMain.GPU_HEALTH, { issue, platform: process.platform, vendorName, vaDriverMissing, packages })
+    // notify once per distinct issue/platform/GPU/packages
+    const notice = [issue, process.platform, vendorName, packages.join(","), permissionDenied].join("|")
+    if (config.get("gpuHealthNotice") === notice) {
+        console.info(`[GPU-HEALTH] degraded (already reported): issue=${issue} gpu_compositing=${status.gpu_compositing} video_decode=${status.video_decode} probe=${hwDecodeProbe ?? "unavailable"} vendor=${vendorName || "?"}`)
+        return
+    }
+    config.set("gpuHealthNotice", notice)
+    console.info(`[GPU-HEALTH] degraded: issue=${issue} gpu_compositing=${status.gpu_compositing} video_decode=${status.video_decode} probe=${hwDecodeProbe ?? "unavailable"} vendor=${vendorName || "?"} vaDriverMissing=${vaDriverMissing} permissionDenied=${permissionDenied}`)
+    sendToMain(ToMain.GPU_HEALTH, { issue, platform: process.platform, vendorName, vaDriverMissing, packages, permissionDenied })
 }

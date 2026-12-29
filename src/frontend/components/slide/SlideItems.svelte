@@ -7,6 +7,7 @@
     import Cam from "../drawer/live/Cam.svelte"
     import NDIStream from "../drawer/live/NDIStream.svelte"
     import OMTStream from "../drawer/live/OMTStream.svelte"
+    import VDONinjaStream from "../drawer/live/VDONinjaStream.svelte"
     import autosize from "../edit/scripts/autosize"
     import { getCropState } from "../helpers/cropping"
     import { getStyles } from "../helpers/style"
@@ -64,7 +65,7 @@
 
     // AUTO SIZE
 
-    $: noAutoSize = item.auto === false && item.textFit === "none"
+    $: noAutoSize = item.textFit === "none"
 
     let previousItem = "{}"
     $: newItem = JSON.stringify(item)
@@ -84,20 +85,24 @@
         }, 50)
     }
 
+    $: itemFontSize = Number(getStyles(item.style, true)?.["font-size"] || "") || 100
+    $: resolvedFontSize = noAutoSize ? itemFontSize : edit ? autoSize : fontSize
+
     $: cameraCropState = getCropState(item.cropping, cropPreviewMode, item.style)
-    $: cameraStyleString = `${cameraCropState.mediaCropGeometry}object-fit: ${cameraCropState.cropHasValues ? (item.fit === "cover" ? "cover" : "fill") : item.fit || "contain"};filter: ${item.filter};transform: scale(${item.flipped ? "-1" : "1"}, ${item.flippedY ? "-1" : "1"});`
-    $: variableStyleString = typeof item.style === "string" ? (item.style.includes("font-size") && item.style.split("font-size:")[1].trim()[0] !== "0" ? "" : `font-size: ${edit ? autoSize : fontSize}px;`) : ""
+    $: cameraStyleString = `${cameraCropState.mediaCropGeometry}object-fit: ${cameraCropState.cropHasValues ? (item.fit === "cover" ? "cover" : "fill") : item.fit || "contain"};filter: ${item.filter};transform: scale(${item.flipped ? "-1" : "1"}, ${item.flippedY ? "-1" : "1"});${item.blend ? `mix-blend-mode: ${item.blend};` : ""}`
+    $: variableStyleString = typeof item.style === "string" ? (item.style.includes("font-size") && item.style.split("font-size:")[1].trim()[0] !== "0" ? "" : `font-size: ${resolvedFontSize}px;`) : ""
 </script>
 
-{#if item.type === "media"}
+{#if item.type === "media" && item.mediaType !== "input"}
     <MediaItem {item} {outputId} slideRef={{ ...ref, slideIndex }} preview={preview || isStage} {miniPreview} {edit} {cropPreviewMode} />
 {:else if item.type === "web"}
     <Website src={item.web?.src || ""} navigation={!edit && !item.web?.noNavigation} zoom={item.web?.zoom} clickable={!edit && $currentWindow === "output"} {outputId} {ratio} disablePreview={isTemplatePreview || (ref?.type === "overlay" && !outputId && miniPreview)} />
 {:else if item.type === "timer"}
-    <Timer {item} id={item.timer?.id || item.timerId || ""} {today} style={noAutoSize ? "" : `font-size: ${edit ? autoSize : fontSize}px;`} {edit} />
+    <Timer {item} id={item.timer?.id || item.timerId || ""} {today} style="font-size: {resolvedFontSize}px;" {edit} />
 {:else if item.type === "clock"}
-    <Clock {item} fontStyle={noAutoSize ? "" : `font-size: ${edit ? autoSize : fontSize}px;`} style={false} {...item.clock} />
-{:else if item.type === "camera"}
+    <Clock {item} fontStyle="font-size: {resolvedFontSize}px;" style={false} {...item.clock} />
+{:else if item.type === "camera" || (item.type === "media" && item.mediaType === "input")}
+    <!-- item.type === "camera" is DEPRECATED in 1.6.8 -->
     {#if item.device}
         {#if item.device.type === "screen"}
             <div class="mediaContainer" style={cameraCropState.mediaContainerStyle}>
@@ -121,12 +126,18 @@
                     <BMDStream screen={{ id: item.device.id, name: item.device.name }} background {outputId} style={cameraStyleString} />
                 {/key}
             </div>
+        {:else if item.device.type === "vdo"}
+            <div class="mediaContainer" style={cameraCropState.mediaContainerStyle}>
+                {#key item.device.id}
+                    <VDONinjaStream screen={{ id: item.device.id, name: item.device.name }} background {outputId} style={cameraStyleString} />
+                {/key}
+            </div>
         {:else}
             <Cam cam={{ id: item.device.id, group: item.device.group || "", name: item.device.name }} item style={cameraStyleString} disablePreview={isTemplatePreview} cropping={item.cropping} {cropPreviewMode} preview={!outputId && (preview || isTemplatePreview)} itemStyle={item.style} />
         {/if}
     {/if}
 {:else if item.type === "slide_tracker"}
-    <SlideProgress {item} tracker={item.tracker || {}} autoSize={item.auto === false ? 0 : edit ? autoSize : fontSize} {outputId} />
+    <SlideProgress {item} tracker={item.tracker || {}} autoSize={resolvedFontSize} {outputId} />
 {:else if item.type === "events"}
     <DynamicEvents {...item.events} textSize={smallFontSize ? (-1.1 * $slidesOptions.columns + 10) * 5 : Number(getStyles(item.style, true)?.["font-size"]) || 80} />
 {:else if item.type === "weather"}
