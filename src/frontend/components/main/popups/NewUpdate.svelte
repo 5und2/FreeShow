@@ -13,8 +13,7 @@
     let latestVersion = $popupData.latestVersion
 
     function download() {
-        const isBeta = latestVersion.includes("-beta")
-        sendMain(Main.URL, isBeta ? "https://github.com/5und2/FreeShow/releases" : "https://github.com/5und2/FreeShow/releases/latest")
+        sendMain(Main.URL, "https://5and2.app/settings/presentation")
 
         activePopup.set(null)
         popupData.set({})

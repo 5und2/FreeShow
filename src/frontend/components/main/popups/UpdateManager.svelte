@@ -54,8 +54,7 @@
     function downloadLatest() {
         if (!hasUpdate || !latestVersion) return
 
-        const isBeta = latestVersion.includes("-beta")
-        sendMain(Main.URL, isBeta ? "https://github.com/5und2/FreeShow/releases" : "https://github.com/5und2/FreeShow/releases/latest")
+        sendMain(Main.URL, "https://5and2.app/settings/presentation")
     }
 
     onMount(checkUpdates)

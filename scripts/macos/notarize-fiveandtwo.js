@@ -4,6 +4,11 @@ exports.default = async function notarizingFiveAndTwo(context) {
     const { electronPlatformName, appOutDir } = context
     if (electronPlatformName !== "darwin") return
 
+    if (process.env.SKIP_NOTARIZE === "1") {
+        console.info("[notarize-fiveandtwo] Skipping notarization (SKIP_NOTARIZE=1)")
+        return
+    }
+
     const appleId = process.env.APPLE_ID
     const appleIdPassword = process.env.APPLE_APP_SPECIFIC_PASSWORD
     const teamId = process.env.APPLE_TEAM_ID
