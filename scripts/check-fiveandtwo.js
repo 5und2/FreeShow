@@ -19,6 +19,7 @@ const FIVEANDTWO_FILES = [
     "config/testing/start.test.ts",
     "scripts/check-fiveandtwo.js",
     "scripts/release-fiveandtwo.js",
+    "scripts/s3-release-upload.js",
     "scripts/macos/notarize-fiveandtwo.js"
 ]
 

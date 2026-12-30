@@ -8,21 +8,18 @@ interface UpdateData {
 }
 
 export async function getUpdateData(currentVersion: string, includeBeta: boolean): Promise<UpdateData> {
-    const response = await fetch("https://api.github.com/repos/5und2/FreeShow/releases", { signal: AbortSignal.timeout(15_000) })
+    const response = await fetch("https://5and2.app/downloads/freeshow/latest.json", { signal: AbortSignal.timeout(15_000) })
+    if (!response.ok) throw new Error(`Update check failed: HTTP ${response.status}`)
     const data = await response.json()
 
-    const latestAll = data.filter((a: any) => a.draft === false)[0]
-    const latestRelease = data.filter((a: any) => a.draft === false && a.prerelease === false)[0]
-
-    const latestVersionAll = latestAll?.tag_name?.slice(1) || ""
-    const latestVersionStable = latestRelease?.tag_name?.slice(1) || latestVersionAll
-    const latestVersion = includeBeta ? latestVersionAll : latestVersionStable
-    const changelog = includeBeta ? latestAll?.body || "" : latestRelease?.body || latestAll?.body || ""
+    const latestVersion = typeof data?.version === "string" ? data.version : ""
+    const changelog = typeof data?.changelog === "string" ? data.changelog : ""
+    const isBlockedBeta = !includeBeta && latestVersion.includes("-beta")
 
     return {
         latestVersion,
         changelog,
-        hasUpdate: !!latestVersion && currentVersion !== latestVersion
+        hasUpdate: !!latestVersion && !isBlockedBeta && currentVersion !== latestVersion
     }
 }
 

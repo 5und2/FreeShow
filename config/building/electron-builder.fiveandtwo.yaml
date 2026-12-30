@@ -11,9 +11,8 @@ protocols:
           - freeshow-5and2
 
 publish:
-    - provider: github
-      owner: 5und2
-      repo: FreeShow
+    - provider: generic
+      url: https://5and2.app/downloads/freeshow
 
 files:
     - build/electron/**

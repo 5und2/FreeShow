@@ -1,10 +1,10 @@
 const { execFileSync } = require("child_process")
 const fs = require("fs")
 const path = require("path")
+const { loadS3Config, uploadReleaseArtifacts } = require("./s3-release-upload")
 
 const ROOT = path.resolve(__dirname, "..")
 const IS_WIN = process.platform === "win32"
-const VALID_PUBLISH_MODES = new Set(["never", "always", "onTagOrDraft"])
 
 function parseEnvContent(content) {
     const parsed = {}
@@ -67,17 +67,14 @@ function loadLocalEnv() {
 }
 
 function parseArgs(argv) {
-    let publishMode = "never"
+    let upload = false
     let dir = false
     let skipTests = false
     const platforms = []
 
-    for (let i = 0; i < argv.length; i++) {
-        const arg = argv[i]
-        if (arg === "--publish") {
-            publishMode = argv[++i] || ""
-        } else if (arg.startsWith("--publish=")) {
-            publishMode = arg.slice("--publish=".length)
+    for (const arg of argv) {
+        if (arg === "--upload") {
+            upload = true
         } else if (arg === "--dir") {
             dir = true
         } else if (arg === "--mac" || arg === "--win" || arg === "--linux") {
@@ -85,12 +82,12 @@ function parseArgs(argv) {
         } else if (arg === "--skip-tests") {
             skipTests = true
         } else {
-            throw new Error(`Unknown option: ${arg}\nUsage: node scripts/release-fiveandtwo.js [--publish never|always|onTagOrDraft] [--dir] [--mac|--win|--linux] [--skip-tests]`)
+            throw new Error(`Unknown option: ${arg}\nUsage: node scripts/release-fiveandtwo.js [--upload] [--dir] [--mac|--win|--linux] [--skip-tests]`)
         }
     }
 
-    if (!VALID_PUBLISH_MODES.has(publishMode)) {
-        throw new Error(`Invalid --publish mode "${publishMode}". Expected one of: ${[...VALID_PUBLISH_MODES].join(", ")}`)
+    if (upload && dir) {
+        throw new Error("--upload cannot be combined with --dir")
     }
 
     if (!platforms.length) {
@@ -99,30 +96,7 @@ function parseArgs(argv) {
         else platforms.push("--linux")
     }
 
-    return { publishMode, dir, skipTests, platforms }
-}
-
-function ensurePublishToken(env, publishMode) {
-    if (publishMode === "never") return
-    if (env.GH_TOKEN || env.GITHUB_TOKEN) return
-
-    try {
-        const token = execFileSync("gh", ["auth", "token"], {
-            cwd: ROOT,
-            encoding: "utf8",
-            stdio: ["ignore", "pipe", "ignore"]
-        }).trim()
-        if (token) {
-            env.GH_TOKEN = token
-            console.log("[release:5and2] Using GitHub token from gh CLI auth.")
-            return
-        }
-    } catch {
-        // Fall through to error message below.
-    }
-
-    console.error("[release:5and2] Publishing requires a GitHub token. Set GH_TOKEN in .env.local or run `gh auth login`.")
-    process.exit(1)
+    return { upload, dir, skipTests, platforms }
 }
 
 function run(command, args, env) {
@@ -154,11 +128,10 @@ function cleanup() {
     }
 }
 
-function main() {
-    const { publishMode, dir, skipTests, platforms } = parseArgs(process.argv.slice(2))
+async function main() {
+    const { upload, dir, skipTests, platforms } = parseArgs(process.argv.slice(2))
     const env = loadLocalEnv()
-
-    ensurePublishToken(env, publishMode)
+    const s3Config = upload ? loadS3Config(env) : null
 
     try {
         if (!skipTests) {
@@ -171,13 +144,26 @@ function main() {
 
         const builderArgs = ["electron-builder", "--config", "config/building/electron-builder.fiveandtwo.yaml", ...platforms]
         if (dir) builderArgs.push("--dir")
-        builderArgs.push("--publish", publishMode)
+        builderArgs.push("--publish", "never")
 
-        console.log(`[release:5and2] Packaging (${platforms.join(" ")}${dir ? " --dir" : ""}, --publish ${publishMode})...`)
-        run("npx", builderArgs, env)
+        const builderEnv = dir ? { ...env, SKIP_NOTARIZE: "1" } : env
+        console.log(`[release:5and2] Packaging (${platforms.join(" ")}${dir ? " --dir" : ""}, --publish never)...`)
+        run("npx", builderArgs, builderEnv)
+
+        if (upload && s3Config) {
+            const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"))
+            await uploadReleaseArtifacts({
+                distDir: path.join(ROOT, "dist"),
+                version: pkg.version,
+                config: s3Config
+            })
+        }
     } finally {
         cleanup()
     }
 }
 
-main()
+main().catch((err) => {
+    console.error("[release:5and2] Failed:", err?.message || err)
+    process.exit(1)
+})
