@@ -63,6 +63,16 @@ function loadLocalEnv() {
         loadedFiles.push(fileName)
     }
     if (loadedFiles.length) console.log(`[release:5and2] Loaded env from ${loadedFiles.join(", ")}`)
+
+    // electron-builder throws InvalidConfigurationError if CSC_NAME includes a certificate-type prefix.
+    if (env.CSC_NAME) {
+        const stripped = env.CSC_NAME.replace(/^(?:Developer ID Application|Developer ID Installer|Apple Development|Apple Distribution|Mac Developer):\s*/i, "").trim()
+        if (stripped !== env.CSC_NAME) {
+            console.log("[release:5and2] Stripped certificate-type prefix from CSC_NAME for electron-builder")
+            env.CSC_NAME = stripped
+        }
+    }
+
     return env
 }
 
