@@ -133,12 +133,16 @@ Agenda rows may include an optional `attachments` array (`WireAgendaAttachment`:
 
 ## 5and2 FreeShow build & release workflow
 
-Option A keeps the custom distribution isolated in separate files so upstream merges stay clean:
+Option A keeps the custom distribution isolated in separate files so upstream merges stay clean. There are **no GitHub Actions and no GitHub Secrets** on `5und2/FreeShow` (Actions are disabled on the repo); checks, signing, notarization, and publishing all run locally:
 
 - `config/building/electron-builder.fiveandtwo.yaml`: builds **5and2 FreeShow** (`appId: app.5and2.freeshow`, artifact `5and2-FreeShow-${version}-${os}-${arch}.${ext}`), registers `freeshow-5and2://`, publishes to GitHub `5und2/FreeShow`, enables macOS hardened runtime + notarization hook, builds Windows NSIS without mandatory Azure signing credentials, and builds Linux `AppImage` + `deb`.
 - `scripts/macos/notarize-fiveandtwo.js`: notarizes `app.5and2.freeshow` when `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, and `APPLE_TEAM_ID` are set, and skips cleanly with a log message otherwise.
-- `.github/workflows/release-fiveandtwo.yml`: triggered on tags `v*-5and2.*` and `workflow_dispatch`; builds and publishes macOS (`arm64` + `x64`), Windows, and Linux via `npm run release:5and2`.
-- `package.json`: adds `prerelease:5and2`, `release:5and2`, and `postrelease:5and2` without altering upstream scripts.
+- `.env.example` → `.env.local` (gitignored): copy `.env.example` to `.env.local` and fill in macOS signing/notarization values (`CSC_LINK` / `CSC_KEY_PASSWORD` or Keychain `CSC_NAME`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`), optional `GH_TOKEN` (falls back to `gh auth token` when publishing), and optional `FIVEANDTWO_URL` override.
+- `.githooks/pre-commit` & `.githooks/pre-push`: run `npm run hooks:install` once to set `core.hooksPath .githooks`. `pre-commit` runs `npm run check:5and2` (5and2 unit tests + Prettier on 5and2 files); `pre-push` runs `npm run check:5and2:full` (adds `npm run build` and always restores `public/index.html`).
+- `scripts/release-fiveandtwo.js`: loads `.env.local` (with `.env` fallback, never overriding existing env vars or printing secrets), checks `GH_TOKEN` / `gh auth token` when publishing, runs `check-fiveandtwo.js` (unless `--skip-tests`), builds and runs `electron-builder` with `electron-builder.fiveandtwo.yaml`, and cleans build artifacts + restores `public/index.html` in `finally` (leaving `dist/` intact).
+  - `npm run build:5and2` — local build/package (`--publish never`)
+  - `npm run release:5and2` — build, package, and publish to GitHub Releases (`--publish always`)
+  - Pass `--mac` / `--win` / `--linux`, `--dir`, or `--skip-tests` directly via `node scripts/release-fiveandtwo.js ...`
 - `src/electron/utils/updater.ts`: skips `autoUpdater.checkForUpdatesAndNotify()` cleanly in dev mode or when `app-update.yml` is absent.
 
 This fork is meant to become a pull request to `ChurchApps/FreeShow`. Open that pull request only when the maintainer asks for it.
