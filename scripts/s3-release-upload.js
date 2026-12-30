@@ -6,7 +6,7 @@ const path = require("path")
 
 const S3_PREFIX = "stub/freeshow-releases/"
 const PUBLIC_URL_BASE = "https://5and2.app/downloads/freeshow"
-const MANIFEST_NAMES = new Set(["latest.json", "latest-mac.yml", "latest.yml", "latest-linux.yml"])
+const MANIFEST_NAMES = new Set(["latest.json", "latest-mac.yml", "latest.yml", "latest-linux.yml", "beta-mac.yml", "beta.yml", "beta-linux.yml"])
 const INSTALLER_RE = /^5and2-FreeShow-[0-9A-Za-z._-]+\.(dmg|zip|exe|AppImage|deb|blockmap)$/
 const UNSIGNED_PAYLOAD = "UNSIGNED-PAYLOAD"
 
